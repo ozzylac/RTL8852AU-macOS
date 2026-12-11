@@ -14,8 +14,10 @@ bool RtlUsbIo::init(IOUSBHostInterface *iface)
 {
     lock = IOLockAlloc();
     bulkLock = IOLockAlloc();
+    inLock = IOLockAlloc();
     buffer = static_cast<uint8_t *>(IOMalloc(MAX_VENDOR_REQ_CMD_SIZE));
-    if (lock == nullptr || bulkLock == nullptr || buffer == nullptr) {
+    if (lock == nullptr || bulkLock == nullptr || inLock == nullptr ||
+        buffer == nullptr) {
         free();
         return false;
     }
@@ -26,7 +28,26 @@ bool RtlUsbIo::init(IOUSBHostInterface *iface)
 
 void RtlUsbIo::free()
 {
+    cancelIn();
     detach();
+
+    for (uint8_t i = 0; i < RTL_MAX_BULKIN; i++) {
+        if (inPipes[i] != nullptr) {
+            inPipes[i]->release();
+            inPipes[i] = nullptr;
+        }
+    }
+    numIn = 0;
+    for (uint32_t i = 0; i < RTL_IN_SLOTS; i++) {
+        if (inSlots[i].buf != nullptr) {
+            inSlots[i].buf->release();
+            inSlots[i].buf = nullptr;
+        }
+    }
+    if (inLock != nullptr) {
+        IOLockFree(inLock);
+        inLock = nullptr;
+    }
 
     for (uint8_t i = 0; i < RTL_MAX_BULKOUT; i++) {
         if (outPipes[i] != nullptr) {
@@ -242,4 +263,181 @@ IOReturn RtlUsbIo::bulkWrite(uint8_t bulkId, const void *data, uint32_t len)
 
     IOLockUnlock(bulkLock);
     return ret;
+}
+
+// --- Bulk IN -------------------------------------------------------------------
+
+uint8_t RtlUsbIo::openBulkIn()
+{
+    if (inLock == nullptr)
+        return 0;
+
+    IOLockLock(lock);
+    IOUSBHostInterface *iface = interface;
+    if (iface != nullptr)
+        iface->retain();
+    IOLockUnlock(lock);
+    if (iface == nullptr)
+        return 0;
+
+    IOLockLock(inLock);
+    if (numIn == 0) {
+        const StandardUSB::ConfigurationDescriptor *config = iface->getConfigurationDescriptor();
+        const StandardUSB::InterfaceDescriptor *idesc = iface->getInterfaceDescriptor();
+        const StandardUSB::EndpointDescriptor *ep = nullptr;
+
+        // Même ordre que RtInPipe[] : d'abord les bulk IN.
+        while (config != nullptr && idesc != nullptr && numIn < RTL_MAX_BULKIN &&
+               (ep = StandardUSB::getNextEndpointDescriptor(config, idesc, ep)) != nullptr) {
+            bool isIn = (ep->bEndpointAddress & 0x80) != 0;
+            bool isBulk = (ep->bmAttributes & 0x03) == 2;
+            if (!isIn || !isBulk)
+                continue;
+            IOUSBHostPipe *pipe = iface->copyPipe(ep->bEndpointAddress);
+            if (pipe == nullptr)
+                break;
+            inPipes[numIn++] = pipe;
+        }
+
+        for (uint32_t i = 0; i < RTL_IN_SLOTS && numIn != 0; i++) {
+            InSlot &s = inSlots[i];
+            if (s.buf == nullptr)
+                s.buf = iface->createIOBuffer(kIODirectionIn, RTL_BULKIN_BUF_SIZE);
+            s.owner = this;
+            s.completion.owner = this;
+            s.completion.action = inComplete;
+            s.completion.parameter = &s;
+            s.busy = false;
+        }
+    }
+    inCancel = false;
+    uint8_t n = numIn;
+    IOLockUnlock(inLock);
+    iface->release();
+    return n;
+}
+
+void RtlUsbIo::setRxDone(RtlRxDone fn, void *ctx)
+{
+    if (inLock == nullptr)
+        return;
+    IOLockLock(inLock);
+    rxDone = fn;
+    rxCtx = ctx;
+    IOLockUnlock(inLock);
+}
+
+IOReturn RtlUsbIo::readAsync(uint8_t pipeIdx, void *rxobj, uint8_t *inbuf, uint32_t len)
+{
+    if (inLock == nullptr || inbuf == nullptr || len == 0)
+        return kIOReturnBadArgument;
+    if (len > RTL_BULKIN_BUF_SIZE)
+        len = RTL_BULKIN_BUF_SIZE;
+
+    IOLockLock(inLock);
+    if (inCancel || pipeIdx >= numIn || interface == nullptr) {
+        IOLockUnlock(inLock);
+        return kIOReturnNotReady;
+    }
+
+    InSlot *slot = nullptr;
+    for (uint32_t i = 0; i < RTL_IN_SLOTS; i++) {
+        if (!inSlots[i].busy && inSlots[i].buf != nullptr) {
+            slot = &inSlots[i];
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        IOLockUnlock(inLock);
+        return kIOReturnNoResources;
+    }
+
+    slot->busy = true;
+    slot->rxobj = rxobj;
+    slot->inbuf = inbuf;
+    slot->len = len;
+    slot->buf->setLength(len);
+    inFlight++;
+    IOUSBHostPipe *pipe = inPipes[pipeIdx];
+    pipe->retain();
+    IOLockUnlock(inLock);
+
+    IOReturn ret = pipe->io(slot->buf, len, &slot->completion, 0);
+    pipe->release();
+
+    if (ret != kIOReturnSuccess) {
+        IOLockLock(inLock);
+        slot->busy = false;
+        inFlight--;
+        IOLockWakeup(inLock, &inFlight, false);
+        IOLockUnlock(inLock);
+    }
+    return ret;
+}
+
+void RtlUsbIo::inComplete(void *owner, void *parameter, IOReturn status,
+                          uint32_t bytesTransferred)
+{
+    RtlUsbIo *self = static_cast<RtlUsbIo *>(owner);
+    InSlot *slot = static_cast<InSlot *>(parameter);
+
+    bool ok = status == kIOReturnSuccess;
+    uint32_t n = bytesTransferred < slot->len ? bytesTransferred : slot->len;
+    if (ok && n != 0)
+        memcpy(slot->inbuf, slot->buf->getBytesNoCopy(), n);
+
+    IOLockLock(self->inLock);
+    void *rxobj = slot->rxobj;
+    RtlRxDone fn = self->rxDone;
+    void *ctx = self->rxCtx;
+    slot->busy = false;
+    if (ok)
+        self->rxDoneCount++;
+    else
+        self->rxErrorCount++;
+    IOLockUnlock(self->inLock);
+
+    // Peut relancer readAsync() (phl_pend_rxbuf_usb → _phl_in_token_usb).
+    if (fn != nullptr)
+        fn(ctx, rxobj, ok ? n : 0, ok);
+
+    IOLockLock(self->inLock);
+    self->inFlight--;
+    IOLockWakeup(self->inLock, &self->inFlight, false);
+    IOLockUnlock(self->inLock);
+}
+
+void RtlUsbIo::cancelIn()
+{
+    if (inLock == nullptr)
+        return;
+
+    IOLockLock(inLock);
+    inCancel = true;
+    IOUSBHostPipe *pipes[RTL_MAX_BULKIN] {};
+    for (uint8_t i = 0; i < numIn; i++) {
+        pipes[i] = inPipes[i];
+        pipes[i]->retain();
+    }
+    uint8_t n = numIn;
+    IOLockUnlock(inLock);
+
+    for (uint8_t i = 0; i < n; i++) {
+        pipes[i]->abort(IOUSBHostIOSource::kAbortSynchronous, kIOReturnAborted);
+        pipes[i]->release();
+    }
+
+    IOLockLock(inLock);
+    while (inFlight != 0)
+        IOLockSleep(inLock, &inFlight, THREAD_UNINT);
+    IOLockUnlock(inLock);
+}
+
+void RtlUsbIo::cancelOut()
+{
+    // Les écritures sont synchrones : attendre la fin de celle en cours suffit.
+    if (bulkLock == nullptr)
+        return;
+    IOLockLock(bulkLock);
+    IOLockUnlock(bulkLock);
 }

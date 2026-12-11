@@ -99,27 +99,30 @@ void rtw_macos_mutex_unlock(void *m)
         IOLockUnlock(static_cast<IOLock *>(m));
 }
 
+// Les « spinlocks » Realtek deviennent des IOLock : sous macOS, allouer ou
+// dormir en tenant un vrai spinlock fait paniquer le noyau, et la PHL le fait
+// parfois (le noyau Linux le tolère en GFP_ATOMIC).
 void *rtw_macos_spinlock_alloc(void)
 {
-    return IOSimpleLockAlloc();
+    return IOLockAlloc();
 }
 
 void rtw_macos_spinlock_free(void *l)
 {
     if (l != nullptr)
-        IOSimpleLockFree(static_cast<IOSimpleLock *>(l));
+        IOLockFree(static_cast<IOLock *>(l));
 }
 
 void rtw_macos_spinlock_lock(void *l)
 {
     if (l != nullptr)
-        IOSimpleLockLock(static_cast<IOSimpleLock *>(l));
+        IOLockLock(static_cast<IOLock *>(l));
 }
 
 void rtw_macos_spinlock_unlock(void *l)
 {
     if (l != nullptr)
-        IOSimpleLockUnlock(static_cast<IOSimpleLock *>(l));
+        IOLockUnlock(static_cast<IOLock *>(l));
 }
 
 // --- Messages ------------------------------------------------------------------
@@ -268,18 +271,166 @@ uint32_t rtw_macos_usbctrl_vendorreq(void *h, uint8_t request, uint16_t value,
     return ret == kIOReturnSuccess ? len : 0;
 }
 
+// --- Envoi : synchrone, puis recyclage différé du tampon --------------------
+// Sous Linux, la fin d'URB appelle rtw_phl_recycle_tx_buf() puis
+// rtw_phl_tx_req_notify() (usb_write_port_complete). Ici l'envoi est
+// synchrone ; on rend le tampon depuis une tâche différée pour ne pas
+// rentrer dans la PHL pendant qu'elle est dans phl_trx_*.
+
+extern "C" {
+int rtw_phl_recycle_tx_buf(void *phl, uint8_t *tx_buf_ptr);
+int rtw_phl_tx_req_notify(void *phl);
+void rtw_phl_post_in_complete(void *phl, void *rxobj, uint32_t inbuf_len,
+                              uint8_t status_code);
+}
+
+#define TX_RECYCLE_RING 512
+
+static void *g_phl;
+static RtlUsbIo *g_io;
+static IOLock *g_txLock;
+static void *g_txWork;
+static uint8_t *g_txRing[TX_RECYCLE_RING];
+static uint32_t g_txHead, g_txTail;
+volatile uint32_t rtw_macos_tx_count;
+volatile uint32_t rtw_macos_tx_errors;
+
+static void txRecycleWork(void *)
+{
+    void *phl = g_phl;
+    bool any = false;
+
+    for (;;) {
+        IOLockLock(g_txLock);
+        if (g_txHead == g_txTail) {
+            IOLockUnlock(g_txLock);
+            break;
+        }
+        uint8_t *buf = g_txRing[g_txTail];
+        g_txTail = (g_txTail + 1) % TX_RECYCLE_RING;
+        IOLockUnlock(g_txLock);
+
+        if (phl != nullptr && buf != nullptr) {
+            rtw_phl_recycle_tx_buf(phl, buf);
+            any = true;
+        }
+    }
+    if (any && phl != nullptr)
+        rtw_phl_tx_req_notify(phl);
+}
+
+static void rxDone(void *ctx, void *rxobj, uint32_t len, bool ok)
+{
+    void *phl = g_phl;
+    if (phl != nullptr)
+        rtw_phl_post_in_complete(phl, rxobj, len, ok ? 0 : 1);
+}
+
+int rtw_macos_usb_attach(void *h)
+{
+    g_io = static_cast<RtlUsbIo *>(h);
+    g_txHead = g_txTail = 0;
+    if (g_txLock == nullptr)
+        g_txLock = IOLockAlloc();
+    if (g_txWork == nullptr)
+        g_txWork = rtw_macos_work_alloc(txRecycleWork, nullptr);
+    if (g_txLock == nullptr || g_txWork == nullptr)
+        return -1;
+    g_io->setRxDone(rxDone, nullptr);
+    return 0;
+}
+
+void rtw_macos_usb_set_phl(void *phl)
+{
+    g_phl = phl;
+}
+
+// Après rtw_phl_stop(), avant rtw_phl_trx_free() : plus de lecture en cours,
+// et les tampons TX déjà envoyés sont rendus pendant que la PHL existe encore.
+void rtw_macos_usb_quiesce(void)
+{
+    if (g_io != nullptr)
+        g_io->cancelIn();
+    if (g_txWork != nullptr) {
+        void *w = g_txWork;
+        g_txWork = nullptr;
+        rtw_macos_work_free(w);   // attend la fin de la tâche
+    }
+    if (g_txLock != nullptr)
+        txRecycleWork(nullptr);
+    g_phl = nullptr;
+}
+
+void rtw_macos_usb_detach(void)
+{
+    rtw_macos_usb_quiesce();
+    if (g_io != nullptr)
+        g_io->setRxDone(nullptr, nullptr);
+    if (g_txLock != nullptr) {
+        IOLockFree(g_txLock);
+        g_txLock = nullptr;
+    }
+    g_io = nullptr;
+}
+
 int rtw_macos_usb_tx(void *h, uint8_t *tx_buf_ptr, uint8_t bulk_id, uint32_t len,
                      uint8_t *pkt_data_buf)
 {
     RtlUsbIo *io = static_cast<RtlUsbIo *>(h);
     if (io == nullptr)
-        return 0;
+        return 1;
 
     IOReturn ret = io->bulkWrite(bulk_id, pkt_data_buf, len);
     if (ret != kIOReturnSuccess) {
+        rtw_macos_tx_errors++;
         rtw_macos_log("bulk OUT %u (ep 0x%02x), %u octets : erreur 0x%x",
                       bulk_id, io->bulkOutAddress(bulk_id), len, ret);
-        return 0;
+        return 1;   // RTW_PHL_STATUS_FAILURE : la PHL reprend le tampon
     }
-    return 1;
+    rtw_macos_tx_count++;
+
+    if (tx_buf_ptr != nullptr && g_txLock != nullptr) {
+        IOLockLock(g_txLock);
+        uint32_t next = (g_txHead + 1) % TX_RECYCLE_RING;
+        bool full = next == g_txTail;
+        if (!full) {
+            g_txRing[g_txHead] = tx_buf_ptr;
+            g_txHead = next;
+        }
+        IOLockUnlock(g_txLock);
+        if (full)
+            rtw_macos_log("file de recyclage TX pleine");
+        void *w = g_txWork;
+        if (w != nullptr)
+            rtw_macos_work_schedule(w);
+    }
+    return 0;       // RTW_PHL_STATUS_SUCCESS
+}
+
+void rtw_macos_usb_cancel_out(void *h)
+{
+    RtlUsbIo *io = static_cast<RtlUsbIo *>(h);
+    if (io != nullptr)
+        io->cancelOut();
+}
+
+uint8_t rtw_macos_usb_read_port(void *h, void *rxobj, uint8_t *inbuf,
+                                uint32_t inbuf_len, uint8_t pipe_idx, uint8_t min_len)
+{
+    RtlUsbIo *io = static_cast<RtlUsbIo *>(h);
+    if (io == nullptr)
+        return 1;
+    IOReturn ret = io->readAsync(pipe_idx, rxobj, inbuf, inbuf_len);
+    if (ret != kIOReturnSuccess) {
+        rtw_macos_log("bulk IN %u : erreur 0x%x", pipe_idx, ret);
+        return 1;
+    }
+    return 0;
+}
+
+void rtw_macos_usb_cancel_in(void *h)
+{
+    RtlUsbIo *io = static_cast<RtlUsbIo *>(h);
+    if (io != nullptr)
+        io->cancelIn();
 }

@@ -13,7 +13,6 @@
 
 #include "RTL8852AU.hpp"
 #include "RtlPower.hpp"
-#include "osdep/rtw_mac_glue.h"
 #include "osdep/rtw_macos_log.h"
 #include "osdep/osdep_macos.h"
 
@@ -106,6 +105,7 @@ void RTL8852AU::stop(IOService *provider)
     LOG("stop");
 
     // didTerminate a déjà coupé les requêtes USB : le thread se termine vite.
+    stopping = true;
     if (powerCall != nullptr) {
         // true : l'appel n'avait pas commencé, son retain() n'a pas été relâché.
         if (thread_call_cancel_wait(powerCall))
@@ -114,7 +114,7 @@ void RTL8852AU::stop(IOService *provider)
         powerCall = nullptr;
     }
 
-    rtw_macos_mac_stop();
+    rtw_macos_core_stop(&core);
     io.free();
     rtw_macos_log_fini();
 
@@ -133,6 +133,7 @@ bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *de
 {
     LOG("didTerminate");
 
+    stopping = true;
     io.detach();
 
     if (interface != nullptr) {
@@ -182,44 +183,110 @@ bool RTL8852AU::probeChip()
     return chipId == CHIP_ID_HW_DEF_8852A;
 }
 
-// Étape 3 : rtw_hal_mac_hal_fast_init() de Realtek : allumage (avec
-// extinction préalable si la puce est déjà allumée), préparation de la DMA,
-// puis chargement du firmware intégré par le bulk OUT des commandes H2C.
+// Étape 4 : comme rtw_hw_init() + rtw_hw_start() du pilote Linux, la PHL
+// Realtek fait tout (efuse, MAC, firmware, BB, RF), puis un scan passif.
 void RTL8852AU::powerOn()
 {
     uint8_t numOut = io.openBulkOut();
+    uint8_t numIn = io.openBulkIn();
     setProperty("RTL Bulk Out Count", numOut, 8);
+    setProperty("RTL Bulk In Count", numIn, 8);
+    if (numOut == 0 || numIn == 0) {
+        LOG("endpoints bulk manquants (out %u, in %u)", numOut, numIn);
+        publishLog();
+        return;
+    }
 
-    rtw_macos_mac_result r;
-    uint32_t status = rtw_macos_mac_start(&io, &r);
+    uint16_t bulkSize = usbSpeed >= 3 ? 1024 : 512;
+    uint32_t status = rtw_macos_core_start(&core, &io, usbSpeed, bulkSize,
+                                           numIn, numOut);
+    LOG("core start : étape %u, status %u", core.step, status);
+    publishCore();
+    publishLog();
+    if (status != 0 || stopping)
+        return;
 
-    LOG("mac start : étape %u, status %u, firmware %u.%u.%u.%u %s",
-        r.step, status, r.fw_major, r.fw_minor, r.fw_sub, r.fw_idx,
-        r.fw_ready ? "prêt" : "non prêt");
+    status = rtw_macos_core_scan(&core);
+    LOG("scan demandé : %u", status);
+    setProperty("RTL Scan Request", status, 32);
 
-    setProperty("RTL MAC Step", r.step, 32);
-    setProperty("RTL MAC Status", r.status, 32);
-    setProperty("RTL MAC Chip ID", r.chip_id, 8);
-    setProperty("RTL MAC CV", r.cv, 8);
-    setProperty("RTL MAC Power State", r.pwr_state, 8);
-    setProperty("RTL FW Ready", r.fw_ready != 0);
+    // 38 canaux × 110 ms + changements de canal : quelques secondes.
+    for (int i = 0; i < 300 && !stopping; i++) {
+        if (core.scan_state == RTW_MACOS_SCAN_DONE ||
+            core.scan_state == RTW_MACOS_SCAN_FAILED)
+            break;
+        IOSleep(100);
+        if ((i % 10) == 9) {
+            publishCore();
+            publishNetworks();
+        }
+    }
+    publishCore();
+    publishNetworks();
+    publishLog();
+}
 
-    char ver[32];
-    snprintf(ver, sizeof(ver), "%u.%u.%u.%u", r.fw_major, r.fw_minor, r.fw_sub, r.fw_idx);
-    setProperty("RTL FW Version", ver);
+void RTL8852AU::publishCore()
+{
+    setProperty("RTL Core Step", core.step, 32);
+    setProperty("RTL Core Status", core.status, 32);
 
-    setProperty("RTL H2C Bulk ID", r.h2c_bulk_id, 8);
-    setProperty("RTL H2C Endpoint", io.bulkOutAddress(r.h2c_bulk_id), 8);
-    setProperty("RTL TX Count", r.tx_count, 32);
-    setProperty("RTL TX Bytes", r.tx_bytes, 32);
-    setProperty("RTL TX Errors", r.tx_errors, 32);
+    char mac[24];
+    snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+             core.mac_addr[0], core.mac_addr[1], core.mac_addr[2],
+             core.mac_addr[3], core.mac_addr[4], core.mac_addr[5]);
+    setProperty("RTL MAC Address", mac);
+    if (core.fw_ver[0] != '\0')
+        setProperty("RTL FW Version", core.fw_ver);
+
+    setProperty("RTL Scan State", core.scan_state, 32);
+    setProperty("RTL Scan Channels Done", core.scan_ch_done, 32);
+    setProperty("RTL Scan Current Channel", core.cur_scan_ch, 8);
+    setProperty("RTL Scan Time ms", core.scan_time_ms, 32);
+    setProperty("RTL RX Packets", core.rx_pkts, 32);
+    setProperty("RTL Beacons", core.beacons, 32);
+    setProperty("RTL RX URB Done", io.rxCompleted(), 32);
+    setProperty("RTL RX URB Errors", io.rxErrors(), 32);
+    setProperty("RTL TX Count", rtw_macos_tx_count, 32);
+    setProperty("RTL TX Errors", rtw_macos_tx_errors, 32);
     setProperty("RTL IO Errors", rtw_macos_io_errors, 32);
     if (rtw_macos_io_errors != 0) {
         setProperty("RTL IO Last Error", rtw_macos_io_last_error, 32);
         setProperty("RTL IO Last Addr", rtw_macos_io_last_addr, 32);
     }
+}
 
-    publishLog();
+// « SSID | BSSID | canal | dBm »
+void RTL8852AU::publishNetworks()
+{
+    rtw_macos_bss *list = static_cast<rtw_macos_bss *>(
+        IOMalloc(sizeof(rtw_macos_bss) * RTW_MACOS_MAX_BSS));
+    if (list == nullptr)
+        return;
+
+    uint32_t n = rtw_macos_core_copy_bss(&core, list, RTW_MACOS_MAX_BSS);
+    OSArray *array = OSArray::withCapacity(n > 0 ? n : 1);
+    if (array != nullptr) {
+        for (uint32_t i = 0; i < n; i++) {
+            const rtw_macos_bss &b = list[i];
+            char line[96];
+            snprintf(line, sizeof(line),
+                     "%s | %02x:%02x:%02x:%02x:%02x:%02x | ch %u | %d dBm",
+                     b.ssid_len ? b.ssid : "(caché)",
+                     b.bssid[0], b.bssid[1], b.bssid[2],
+                     b.bssid[3], b.bssid[4], b.bssid[5],
+                     b.channel, b.rssi_dbm);
+            OSString *str = OSString::withCString(line);
+            if (str != nullptr) {
+                array->setObject(str);
+                str->release();
+            }
+        }
+        setProperty("RTL Networks", array);
+        setProperty("RTL Network Count", n, 32);
+        array->release();
+    }
+    IOFree(list, sizeof(rtw_macos_bss) * RTW_MACOS_MAX_BSS);
 }
 
 // Derniers messages du code Realtek, lisibles avec :
@@ -252,6 +319,9 @@ void RTL8852AU::logDescriptors()
 {
     IOUSBHostDevice *device = interface->getDevice();
     if (device != nullptr) {
+        // kUSBHostConnectionSpeed* : mêmes valeurs que enum rtw_usb_speed.
+        usbSpeed = static_cast<uint8_t>(device->getSpeed());
+        setProperty("RTL USB Speed", usbSpeed, 8);
         const StandardUSB::DeviceDescriptor *dd = device->getDeviceDescriptor();
         if (dd != nullptr)
             LOG("device %04x:%04x bcdUSB=%x bcdDevice=%x vitesse=%u",

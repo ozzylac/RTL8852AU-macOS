@@ -1,0 +1,446 @@
+//
+//  rtw_core_macos.c
+//  RTL8852AU-macOS
+//
+//  « Core » macOS au-dessus de la PHL Realtek : l'équivalent minimal de
+//  core/rtw_phl.c (rtw_hw_init / rtw_hw_start), core/rtw_scan.c et
+//  core/rtw_recv.c du pilote Linux.
+//
+//  SPDX-License-Identifier: GPL-2.0-only
+//
+
+#include "phl_headers.h"
+#include "phl_api.h"
+#include "phl_scan.h"
+#include "rtw_core_macos.h"
+
+/* Valeurs du pilote Linux (os_dep/linux/rtw_cfg.c, include/autoconf.h) */
+#define MACOS_MAX_XMITBUF_SZ		20480
+#define MACOS_NR_XMITBUFF		4
+#define MACOS_MAX_MGNT_XMITBUF_SZ	1536
+#define MACOS_NR_MGNT_XMITBUFF		32
+#define MACOS_MAX_RECVBUF_SZ		32768
+#define MACOS_NR_RECVBUFF		128
+#define MACOS_NR_RECV_URB		8
+
+#define SCAN_CH_DWELL_MS		110
+
+static struct rtw_macos_core *g_core;
+
+#define WROLE(c) ((struct rtw_wifi_role_t *)(c)->wrole)
+
+/* --- Réseaux vus ------------------------------------------------------------------ */
+
+static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
+		       const u8 *ssid, u8 ssid_len, u8 channel, s8 rssi_dbm,
+		       u16 capability)
+{
+	struct rtw_macos_bss *b = NULL;
+	u32 i;
+
+	rtw_macos_mutex_lock(core->bss_lock);
+	for (i = 0; i < core->bss_num; i++) {
+		if (memcmp(core->bss[i].bssid, bssid, 6) == 0) {
+			b = &core->bss[i];
+			break;
+		}
+	}
+	if (b == NULL && core->bss_num < RTW_MACOS_MAX_BSS) {
+		b = &core->bss[core->bss_num++];
+		memset(b, 0, sizeof(*b));
+		memcpy(b->bssid, bssid, 6);
+	}
+	if (b != NULL) {
+		memcpy(b->ssid, ssid, ssid_len);
+		b->ssid[ssid_len] = '\0';
+		b->ssid_len = ssid_len;
+		if (channel != 0)
+			b->channel = channel;
+		b->rssi_dbm = rssi_dbm;
+		b->capability = capability;
+		b->seen++;
+	}
+	rtw_macos_mutex_unlock(core->bss_lock);
+}
+
+/* Beacon (0x80) ou probe response (0x50) : BSSID = addr3, puis horodatage (8),
+ * intervalle (2), capacités (2) et éléments d'information. */
+static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
+		       u8 rx_channel, s8 rssi_dbm)
+{
+	const u8 *ie;
+	u32 left;
+	const u8 *ssid = (const u8 *)"";
+	u8 ssid_len = 0;
+	u8 channel = rx_channel;
+	u16 cap;
+
+	if (len < 24 + 12)
+		return;
+	if (frame[0] != 0x80 && frame[0] != 0x50)
+		return;
+
+	cap = (u16)(frame[24 + 10] | (frame[24 + 11] << 8));
+	ie = frame + 24 + 12;
+	left = len - (24 + 12);
+	while (left >= 2 && ie[1] + 2u <= left) {
+		if (ie[0] == 0 && ie[1] <= 32) {
+			ssid = ie + 2;
+			ssid_len = ie[1];
+		} else if (ie[0] == 3 && ie[1] == 1) {
+			channel = ie[2];
+		}
+		left -= ie[1] + 2u;
+		ie += ie[1] + 2u;
+	}
+
+	core->beacons++;
+	bss_update(core, frame + 16, ssid, ssid_len, channel, rssi_dbm, cap);
+}
+
+/* rtw_core_rx_process() : vide la file de réception de la PHL. */
+static enum rtw_phl_status core_rx_process(void *drv_priv)
+{
+	struct rtw_macos_core *core = g_core;
+	u16 num;
+
+	if (core == NULL || core->phl == NULL)
+		return RTW_PHL_STATUS_FAILURE;
+
+	num = rtw_phl_query_new_rx_num(core->phl);
+	while (num--) {
+		struct rtw_recv_pkt *rx = rtw_phl_query_rx_pkt(core->phl);
+		u8 *frame;
+		u32 len;
+		s8 rssi = 0;
+
+		if (rx == NULL)
+			break;
+
+		core->rx_pkts++;
+		frame = rx->pkt_list[0].vir_addr;
+		len = rx->pkt_list[0].length;
+		if (rx->phy_info.is_valid)
+			rssi = (s8)((int)rx->phy_info.rssi - PHL_MAX_RSSI);
+
+		if (frame != NULL && !rx->mdata.crc32 && !rx->mdata.icverr)
+			parse_mgmt(core, frame, len, core->cur_scan_ch, rssi);
+
+		/* Tampon copié par la PHL (_os_alloc_netbuf) : il nous revient. */
+		if (rx->os_priv != NULL) {
+			rtw_macos_free(rx->os_priv, rx->os_netbuf_len);
+			rx->os_priv = NULL;
+		}
+		rtw_phl_return_rxbuf(core->phl, (u8 *)rx);
+	}
+	return RTW_PHL_STATUS_SUCCESS;
+}
+
+static enum rtw_phl_status core_tx_recycle(void *drv_priv,
+					   struct rtw_xmit_req *txreq)
+{
+	return RTW_PHL_STATUS_SUCCESS;
+}
+
+/* phl_cmd_ser.c ne le définit qu'avec CONFIG_PHL_CMD_SER (absent sous Linux
+ * aussi) ; seul le gestionnaire d'interruptions PCIe l'appelle. */
+enum rtw_phl_status phl_ser_send_msg(void *phl, enum RTW_PHL_SER_NOTIFY_EVENT notify)
+{
+	rtw_macos_log("phl_ser_send_msg(%d) : non pris en charge", notify);
+	return RTW_PHL_STATUS_FAILURE;
+}
+
+/* --- Initialisation : rtw_hw_init() puis rtw_hw_start() -------------------------- */
+
+static void core_default_setting(struct rtw_phl_com_t *phl_com)
+{
+	int i;
+
+	phl_com->dev_sw_cap.fw_cap.dlram_en = true;
+	phl_com->dev_sw_cap.fw_cap.dlrom_en = false;
+	phl_com->dev_sw_cap.fw_cap.fw_src = RTW_FW_SRC_INTNAL;
+
+	for (i = 0; i < 2; i++) {
+		phl_com->phy_sw_cap[i].proto_sup = WLAN_MD_MAX;
+		phl_com->phy_sw_cap[i].band_sup = BAND_CAP_2G | BAND_CAP_5G;
+		phl_com->phy_sw_cap[i].txss = 0;
+		phl_com->phy_sw_cap[i].rxss = 0;
+		phl_com->phy_sw_cap[i].hw_rts_time_th = 88;
+		phl_com->phy_sw_cap[i].hw_rts_len_th = 4080;
+		phl_com->proto_sw_cap[i].max_amsdu_len = 1;
+	}
+	phl_com->phy_sw_cap[0].bw_sup = BW_CAP_80M | BW_CAP_40M | BW_CAP_20M;
+	phl_com->phy_sw_cap[1].bw_sup = BW_CAP_40M | BW_CAP_20M;
+
+	phl_com->dev_sw_cap.rfe_type = 0xFF;
+	phl_com->dev_sw_cap.hw_hdr_conv = false;
+	phl_com->dev_sw_cap.btc_mode = BTC_MODE_WL;
+
+	phl_com->bus_sw_cap.tx_buf_size = MACOS_MAX_XMITBUF_SZ;
+	phl_com->bus_sw_cap.tx_buf_num = MACOS_NR_XMITBUFF;
+	phl_com->bus_sw_cap.tx_mgnt_buf_size = MACOS_MAX_MGNT_XMITBUF_SZ;
+	phl_com->bus_sw_cap.tx_mgnt_buf_num = MACOS_NR_MGNT_XMITBUFF;
+	phl_com->bus_sw_cap.rx_buf_size = MACOS_MAX_RECVBUF_SZ;
+	phl_com->bus_sw_cap.rx_buf_num = MACOS_NR_RECVBUFF;
+	phl_com->bus_sw_cap.in_token_num = MACOS_NR_RECV_URB;
+
+	phl_com->dev_sw_cap.pwrlmt_type = PWLMT_DISABLE;
+	phl_com->dev_sw_cap.pwrbyrate_off = PW_BY_RATE_ON;
+	phl_com->dev_sw_cap.rf_board_opt = 0xFF;
+}
+
+u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
+			 u8 usb_speed, u16 bulkout_size, u8 in_num, u8 out_num)
+{
+	struct rtw_ic_info ic_info;
+	struct rtw_phl_com_t *phl_com;
+	struct rtw_chan_def chdef;
+	struct rtw_phl_stainfo_t *self;
+	enum rtw_phl_status st;
+	u8 ridx;
+
+	g_core = core;
+	core->bss_lock = rtw_macos_mutex_alloc();
+
+	memset(&ic_info, 0, sizeof(ic_info));
+	ic_info.ic_id = RTL8852A;
+	ic_info.hci_type = RTW_HCI_USB;
+	ic_info.usb_info.usb_speed = usb_speed;
+	ic_info.usb_info.usb_bulkout_size = bulkout_size;
+	ic_info.usb_info.inep_num = in_num;
+	ic_info.usb_info.outep_num = out_num;
+
+	core->step = RTW_MACOS_CORE_PHL_INIT;
+	if (rtw_macos_usb_attach(drv_priv) != 0) {
+		core->status = RTW_PHL_STATUS_RESOURCE;
+		return RTW_PHL_STATUS_RESOURCE;
+	}
+	st = rtw_phl_init(drv_priv, &core->phl, &ic_info);
+	if (st == RTW_PHL_STATUS_SUCCESS && core->phl != NULL)
+		rtw_macos_usb_set_phl(core->phl);
+	if (st != RTW_PHL_STATUS_SUCCESS || core->phl == NULL) {
+		core->status = st;
+		core->phl = NULL;
+		return st != RTW_PHL_STATUS_SUCCESS ? st : RTW_PHL_STATUS_FAILURE;
+	}
+	phl_com = rtw_phl_get_com(core->phl);
+
+	core_default_setting(phl_com);
+	rtw_phl_cap_pre_config(core->phl);
+
+	core->step = RTW_MACOS_CORE_TRX_ALLOC;
+	st = rtw_phl_trx_alloc(core->phl);
+	if (st != RTW_PHL_STATUS_SUCCESS)
+		goto fail;
+	phl_com->evt_ops.rx_process = core_rx_process;
+	phl_com->evt_ops.tx_recycle = core_tx_recycle;
+
+	core->step = RTW_MACOS_CORE_PRELOAD;
+	st = rtw_phl_preload(core->phl);
+	if (st != RTW_PHL_STATUS_SUCCESS)
+		goto fail;
+	rtw_phl_final_cap_decision(core->phl);
+
+	rtw_phl_get_mac_addr_efuse(core->phl, core->mac_addr);
+
+	core->step = RTW_MACOS_CORE_START;
+	st = rtw_phl_start(core->phl);
+	if (st != RTW_PHL_STATUS_SUCCESS)
+		goto fail;
+	core->started = 1;
+	rtw_phl_get_fw_ver(core->phl, core->fw_ver, sizeof(core->fw_ver));
+
+	/* rtw_hw_iface_init() : rôle station sur le canal 1 */
+	core->step = RTW_MACOS_CORE_ROLE;
+	ridx = rtw_phl_wifi_role_alloc(core->phl, core->mac_addr,
+				       PHL_RTYPE_STATION, 0, (struct rtw_wifi_role_t **)&core->wrole);
+	if (ridx == INVALID_WIFI_ROLE_IDX || core->wrole == NULL) {
+		st = RTW_PHL_STATUS_FAILURE;
+		goto fail;
+	}
+
+	memset(&chdef, 0, sizeof(chdef));
+	chdef.band = BAND_ON_24G;
+	chdef.chan = 1;
+	chdef.bw = CHANNEL_WIDTH_20;
+	chdef.offset = CHAN_OFFSET_NO_EXT;
+	chdef.center_ch = rtw_phl_get_center_ch(chdef.chan, chdef.bw, chdef.offset);
+	WROLE(core)->chandef = chdef;
+	self = rtw_phl_get_stainfo_self(core->phl, WROLE(core));
+	if (self != NULL)
+		self->chandef = chdef;
+
+	if (rtw_phl_mr_get_chanctx_num(core->phl, WROLE(core)) == 0)
+		rtw_phl_cmd_set_ch_bw(WROLE(core), &WROLE(core)->chandef, false,
+				      PHL_CMD_WAIT, 0);
+
+	core->step = RTW_MACOS_CORE_READY;
+	core->status = RTW_PHL_STATUS_SUCCESS;
+	return RTW_PHL_STATUS_SUCCESS;
+
+fail:
+	core->status = st;
+	return st;
+}
+
+void rtw_macos_core_stop(struct rtw_macos_core *core)
+{
+	if (core->phl != NULL) {
+		if (core->wrole != NULL) {
+			rtw_phl_wifi_role_free(core->phl, WROLE(core)->id);
+			core->wrole = NULL;
+		}
+		if (core->started) {
+			rtw_phl_stop(core->phl);
+			core->started = 0;
+		}
+		rtw_macos_usb_quiesce();
+		rtw_phl_trx_free(core->phl);
+		rtw_phl_deinit(core->phl);
+		core->phl = NULL;
+	}
+	rtw_macos_usb_detach();
+	if (core->bss_lock != NULL) {
+		rtw_macos_mutex_free(core->bss_lock);
+		core->bss_lock = NULL;
+	}
+	g_core = NULL;
+}
+
+/* --- Scan --------------------------------------------------------------------------- */
+
+static const u8 scan_channels_2g[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+static const u8 scan_channels_5g[] = {
+	36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128,
+	132, 136, 140, 144, 149, 153, 157, 161, 165
+};
+
+static void scan_free(struct rtw_phl_scan_param *param)
+{
+	if (param == NULL)
+		return;
+	if (param->ch != NULL)
+		rtw_macos_free(param->ch, param->ch_sz);
+	rtw_macos_free(param, sizeof(*param));
+}
+
+static int scan_start_cb(void *priv, struct rtw_phl_scan_param *param)
+{
+	struct rtw_macos_core *core = priv;
+
+	core->scan_state = RTW_MACOS_SCAN_RUNNING;
+	return 0;
+}
+
+static int scan_ch_ready_cb(void *priv, struct rtw_phl_scan_param *param)
+{
+	struct rtw_macos_core *core = priv;
+
+	if (param->scan_ch != NULL)
+		core->cur_scan_ch = (u8)param->scan_ch->channel;
+	core->scan_ch_done++;
+	return 0;
+}
+
+static int scan_issue_pbreq_cb(void *priv, struct rtw_phl_scan_param *param)
+{
+	return 0;	/* scan passif : aucune émission */
+}
+
+static u8 scan_issue_null_data_cb(void *priv, u8 ridx, bool ps)
+{
+	return 0;
+}
+
+static int scan_complete_cb(void *priv, struct rtw_phl_scan_param *param)
+{
+	struct rtw_macos_core *core = priv;
+
+	core->scan_time_ms = param->total_scan_time;
+	core->scan_result = param->result;
+	core->scan_param = NULL;
+	core->scan_count++;
+	core->scan_state = RTW_MACOS_SCAN_DONE;
+	scan_free(param);
+	return 0;
+}
+
+static struct rtw_phl_scan_ops scan_ops = {
+	.scan_start = scan_start_cb,
+	.scan_ch_ready = scan_ch_ready_cb,
+	.scan_complete = scan_complete_cb,
+	.scan_issue_pbreq = scan_issue_pbreq_cb,
+	.scan_issue_null_data = scan_issue_null_data_cb,
+};
+
+u32 rtw_macos_core_scan(struct rtw_macos_core *core)
+{
+	struct rtw_phl_scan_param *param;
+	u32 n2 = sizeof(scan_channels_2g), n5 = sizeof(scan_channels_5g);
+	u32 i, n = 0;
+
+	if (core->phl == NULL || core->wrole == NULL ||
+	    core->step != RTW_MACOS_CORE_READY)
+		return RTW_PHL_STATUS_FAILURE;
+	if (core->scan_state == RTW_MACOS_SCAN_RUNNING ||
+	    core->scan_state == RTW_MACOS_SCAN_QUEUED)
+		return RTW_PHL_STATUS_SUCCESS;
+
+	param = rtw_macos_malloc(sizeof(*param));
+	if (param == NULL)
+		return RTW_PHL_STATUS_RESOURCE;
+	param->ch_sz = sizeof(struct phl_scan_channel) * (n2 + n5 + 1);
+	param->ch = rtw_macos_malloc(param->ch_sz);
+	if (param->ch == NULL) {
+		scan_free(param);
+		return RTW_PHL_STATUS_RESOURCE;
+	}
+
+	for (i = 0; i < n2; i++, n++) {
+		param->ch[n].channel = scan_channels_2g[i];
+		param->ch[n].bw = CHANNEL_WIDTH_20;
+		param->ch[n].duration = SCAN_CH_DWELL_MS;
+		param->ch[n].type = RTW_PHL_SCAN_PASSIVE;
+		param->ch[n].scan_mode = NORMAL_SCAN_MODE;
+	}
+	for (i = 0; i < n5; i++, n++) {
+		param->ch[n].channel = scan_channels_5g[i];
+		param->ch[n].bw = CHANNEL_WIDTH_20;
+		param->ch[n].duration = SCAN_CH_DWELL_MS;
+		param->ch[n].type = RTW_PHL_SCAN_PASSIVE;
+		param->ch[n].scan_mode = NORMAL_SCAN_MODE;
+	}
+	param->ch_num = (u8)n;
+	param->ops = &scan_ops;
+	param->priv = core;
+	param->wifi_role = WROLE(core);
+	param->back_op_mode = SCAN_BKOP_NONE;
+	param->name = "macos";
+
+	core->scan_ch_done = 0;
+	core->scan_state = RTW_MACOS_SCAN_QUEUED;
+	core->scan_param = param;
+
+	if (rtw_phl_cmd_scan_request(core->phl, param, TO_HEAD) !=
+	    RTW_PHL_STATUS_SUCCESS) {
+		core->scan_param = NULL;
+		core->scan_state = RTW_MACOS_SCAN_FAILED;
+		scan_free(param);
+		return RTW_PHL_STATUS_FAILURE;
+	}
+	return RTW_PHL_STATUS_SUCCESS;
+}
+
+u32 rtw_macos_core_copy_bss(struct rtw_macos_core *core,
+			    struct rtw_macos_bss *out, u32 max)
+{
+	u32 n;
+
+	if (core->bss_lock == NULL)
+		return 0;
+	rtw_macos_mutex_lock(core->bss_lock);
+	n = core->bss_num < max ? core->bss_num : max;
+	memcpy(out, core->bss, n * sizeof(*out));
+	rtw_macos_mutex_unlock(core->bss_lock);
+	return n;
+}

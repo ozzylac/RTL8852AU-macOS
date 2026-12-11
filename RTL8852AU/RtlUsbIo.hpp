@@ -34,6 +34,14 @@
 #define RTL_BULKOUT_BUF_SIZE        (32 * 1024)
 #define RTL_BULKOUT_TIMEOUT_MS      1000
 
+// Lectures bulk IN asynchrones (rtw_usb_read_port, NR_RECV_URB = 8).
+#define RTL_MAX_BULKIN              2
+#define RTL_IN_SLOTS                16
+#define RTL_BULKIN_BUF_SIZE         (32 * 1024)
+
+// Appelé à la fin d'une lecture (contexte de la workloop USB).
+typedef void (*RtlRxDone)(void *ctx, void *rxobj, uint32_t len, bool ok);
+
 class RtlUsbIo {
 public:
     bool init(IOUSBHostInterface *interface);
@@ -59,7 +67,30 @@ public:
     IOReturn bulkWrite(uint8_t bulkId, const void *data, uint32_t len);
     uint8_t bulkOutAddress(uint8_t bulkId) const;
 
+    // Ouvre les endpoints bulk IN et prépare les tampons. Renvoie leur nombre.
+    uint8_t openBulkIn();
+    void setRxDone(RtlRxDone fn, void *ctx);
+    // Lance une lecture : les données seront copiées dans inbuf.
+    IOReturn readAsync(uint8_t pipeIdx, void *rxobj, uint8_t *inbuf, uint32_t len);
+    // Annule les lectures en cours et attend leurs fins.
+    void cancelIn();
+    void cancelOut();
+    uint32_t rxCompleted() const { return rxDoneCount; }
+    uint32_t rxErrors() const { return rxErrorCount; }
+
 private:
+    struct InSlot {
+        RtlUsbIo *owner;
+        IOBufferMemoryDescriptor *buf;
+        IOUSBHostCompletion completion;
+        void *rxobj;
+        uint8_t *inbuf;
+        uint32_t len;
+        bool busy;
+    };
+    static void inComplete(void *owner, void *parameter, IOReturn status,
+                           uint32_t bytesTransferred);
+
     IOReturn vendorRequest(bool read, uint32_t addr, void *data, uint16_t len);
 
     IOUSBHostInterface *interface {nullptr};
@@ -72,6 +103,17 @@ private:
     uint8_t outAddr[RTL_MAX_BULKOUT] {};
     uint16_t outMaxPacket[RTL_MAX_BULKOUT] {};
     uint8_t numOut {0};
+
+    IOLock *inLock {nullptr};
+    IOUSBHostPipe *inPipes[RTL_MAX_BULKIN] {};
+    uint8_t numIn {0};
+    InSlot inSlots[RTL_IN_SLOTS] {};
+    uint32_t inFlight {0};
+    bool inCancel {false};
+    RtlRxDone rxDone {nullptr};
+    void *rxCtx {nullptr};
+    volatile uint32_t rxDoneCount {0};
+    volatile uint32_t rxErrorCount {0};
 };
 
 #endif /* RtlUsbIo_hpp */

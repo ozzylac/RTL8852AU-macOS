@@ -44,6 +44,17 @@ static inline char *_os_strncpy(char *dest, const char *src, size_t n)
 {
 	return strncpy(dest, src, n);
 }
+static __inline char *_os_strpbrk(const char *cs, const char *ct)
+{
+	const char *p, *q;
+
+	for (p = cs; *p != '\0'; p++)
+		for (q = ct; *q != '\0'; q++)
+			if (*p == *q)
+				return (char *)p;
+	return NULL;
+}
+
 static __inline char *_os_strchr(const char *s, int c)
 {
 	while (*s != (char)c)
@@ -150,12 +161,16 @@ static inline u8 *_os_pkt_buf_free_rx(void *d, u8 *vir_addr, _dma bus_addr_l,
 /* phl pre-alloc network layer buffer */
 static inline void * _os_alloc_netbuf(void *d, u32 buf_sz, void **os_priv)
 {
-	return NULL; // windows never do this.
+	void *buf = rtw_macos_malloc(buf_sz);
+
+	*os_priv = buf;
+	return buf;
 }
 
 /* Free netbuf for error case. (ex. drop rx-reorder packet) */
 static inline void _os_free_netbuf(void *d, u8 *vir_addr, u32 buf_sz, void *os_priv)
 {
+	rtw_macos_free(vir_addr, buf_sz);
 }
 
 static __inline void *_os_mem_alloc(void *h, u32 buf_sz)
@@ -194,22 +209,27 @@ static __inline void _os_init_timer(void *h, _os_timer *timer,
 		void (*call_back_func)(void *context), void *context,
 		const char *sz_id)
 {
+	*timer = rtw_macos_timer_alloc(call_back_func, context);
 }
 
 static __inline void _os_set_timer(void *h, _os_timer *timer, u32 ms_delay)
 {
+	rtw_macos_timer_set(*timer, ms_delay);
 }
 
 static __inline void _os_cancel_timer(void *h, _os_timer *timer)
 {
+	rtw_macos_timer_cancel(*timer, 1);
 }
 static inline void _os_cancel_timer_async(void *d, _os_timer *timer)
 {
+	rtw_macos_timer_cancel(*timer, 0);
 }
 
 static __inline void _os_release_timer(void *h, _os_timer *timer)
 {
-
+	rtw_macos_timer_free(*timer);
+	*timer = NULL;
 }
 static __inline void _os_mutex_init(void *h, _os_mutex *mutex)
 {
@@ -234,19 +254,24 @@ static __inline void _os_mutex_unlock(void *h, _os_mutex *mutex)
 
 static inline void _os_sema_init(void *h, _os_sema *sema, int int_cnt)
 {
+	*sema = rtw_macos_sema_alloc(int_cnt);
 }
 
 static inline void _os_sema_free(void *h, _os_sema *sema)
 {
+	rtw_macos_sema_free(*sema);
+	*sema = NULL;
 }
 
 static inline void _os_sema_up(void *h, _os_sema *sema)
 {
+	rtw_macos_sema_up(*sema);
 }
 
 static inline u8 _os_sema_down(void *h, _os_sema *sema)
 {
-	return 0; //success
+	rtw_macos_sema_down(*sema);
+	return 0; /* success */
 }
 
 static __inline void _os_spinlock_init(void *d, _os_lock *plock)
@@ -273,15 +298,20 @@ static inline void _os_spinunlock(void *d, _os_lock *plock,
 /* event */
 static __inline void _os_event_init(void *h, _os_event *event)
 {
+	*event = rtw_macos_event_alloc();
 }
 static __inline void _os_event_free(void *h, _os_event *event)
 {
+	rtw_macos_event_free(*event);
+	*event = NULL;
 }
 static __inline void _os_event_reset(void *h, _os_event *event)
 {
+	rtw_macos_event_reset(*event);
 }
 static __inline void _os_event_set(void *h, _os_event *event)
 {
+	rtw_macos_event_set(*event);
 }
 
 /*
@@ -294,7 +324,7 @@ static __inline void _os_event_set(void *h, _os_event *event)
  */
 static __inline int _os_event_wait(void *h, _os_event *event, u32 m_sec)
 {
-	return 0;
+	return rtw_macos_event_wait(*event, m_sec);
 }
 
 static inline int _os_test_and_clear_bit(int nr, unsigned long *addr)
@@ -375,14 +405,18 @@ static __inline bool _os_atomic_inc_unless(void *d, _os_atomic *v, int u)
 static inline u8 _os_tasklet_init(void *drv_priv, _os_tasklet *task,
 	void (*call_back_func)(void* context), void *context)
 {
-	return 0;
+	*task = rtw_macos_work_alloc(call_back_func, (void *)task);
+	return *task != NULL ? 0 : 1;
 }
 static inline u8 _os_tasklet_deinit(void *drv_priv, _os_tasklet *task)
 {
+	rtw_macos_work_free(*task);
+	*task = NULL;
 	return 0;
 }
 static inline u8 _os_tasklet_schedule(void *drv_priv, _os_tasklet *task)
 {
+	rtw_macos_work_schedule(*task);
 	return 0;
 }
 
@@ -391,25 +425,30 @@ static __inline u8 _os_thread_init(	void *drv_priv, _os_thread *thread,
 					void *context,
 					const char namefmt[])
 {
-	return RTW_PHL_STATUS_FAILURE;
+	*thread = rtw_macos_thread_start(call_back_func, context, namefmt);
+	return *thread != NULL ? RTW_PHL_STATUS_SUCCESS : RTW_PHL_STATUS_FAILURE;
 }
 static __inline u8 _os_thread_deinit(void *drv_priv, _os_thread *thread)
 {
-	return RTW_PHL_STATUS_FAILURE;
+	rtw_macos_thread_deinit(*thread);
+	*thread = NULL;
+	return RTW_PHL_STATUS_SUCCESS;
 }
 static __inline enum rtw_phl_status _os_thread_schedule(void *drv_priv, _os_thread *thread)
 {
-	return RTW_PHL_STATUS_FAILURE;
+	return RTW_PHL_STATUS_SUCCESS;
 }
 static inline void _os_thread_stop(void *drv_priv, _os_thread *thread)
 {
+	rtw_macos_thread_stop(*thread);
 }
 static inline int _os_thread_check_stop(void *drv_priv, _os_thread *thread)
 {
-	return 1;
+	return rtw_macos_thread_check_stop(*thread);
 }
 static inline int _os_thread_wait_stop(void *drv_priv, _os_thread *thread)
 {
+	rtw_macos_thread_wait_stop(*thread);
 	return RTW_PHL_STATUS_SUCCESS;
 }
 
@@ -435,14 +474,18 @@ static inline int _os_thread_check_stop(void)
 static inline u8 _os_workitem_init(void *drv_priv, _os_workitem *workitem,
 			void (*call_back_func)(void* context), void *context)
 {
-	return 0;
+	*workitem = rtw_macos_work_alloc(call_back_func, context);
+	return *workitem != NULL ? 0 : 1;
 }
 static inline u8 _os_workitem_schedule(void *drv_priv, _os_workitem *workitem)
 {
+	rtw_macos_work_schedule(*workitem);
 	return 0;
 }
 static inline u8 _os_workitem_deinit(void *drv_priv, _os_workitem *workitem)
 {
+	rtw_macos_work_free(*workitem);
+	*workitem = NULL;
 	return 0;
 }
 
@@ -493,6 +536,52 @@ static inline int os_usb_tx(void *h, u8 *tx_buf_ptr,
 			u8 bulk_id, u32 len, u8 *pkt_data_buf)
 {
 	return rtw_macos_usb_tx(h, tx_buf_ptr, bulk_id, len, pkt_data_buf);
+}
+
+/* Comme pltfm_ops_linux.h : jetons de transfert gérés par osdep_macos.cpp */
+static __inline u8 os_out_token_alloc(void *drv_priv)
+{
+	return 0; /* RTW_PHL_STATUS_SUCCESS */
+}
+
+static __inline void os_out_token_free(void *drv_priv)
+{
+}
+
+static __inline void os_enable_usb_out_pipes(void *drv_priv)
+{
+}
+
+static __inline void os_disable_usb_out_pipes(void *drv_priv)
+{
+	rtw_macos_usb_cancel_out(drv_priv);
+}
+
+static __inline u8 os_in_token_alloc(void *drv_priv)
+{
+	return 0;
+}
+
+static __inline void os_in_token_free(void *drv_priv)
+{
+}
+
+/* rtw_usb_read_port() : lecture asynchrone ; à la fin, osdep_macos.cpp
+ * appelle rtw_phl_post_in_complete(). 0 = RTW_PHL_STATUS_SUCCESS. */
+static __inline u8 os_send_usb_in_token(void *drv_priv, void *rxobj, u8 *inbuf,
+					u32 inbuf_len, u8 pipe_idx, u8 minLen)
+{
+	return rtw_macos_usb_read_port(drv_priv, rxobj, inbuf, inbuf_len,
+				       pipe_idx, minLen);
+}
+
+static __inline void os_enable_usb_in_pipes(void *drv_priv)
+{
+}
+
+static __inline void os_disable_usb_in_pipes(void *drv_priv)
+{
+	rtw_macos_usb_cancel_in(drv_priv);
 }
 
 #endif /*CONFIG_USB_HCI*/

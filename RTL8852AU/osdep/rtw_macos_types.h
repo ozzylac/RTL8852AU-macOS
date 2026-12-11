@@ -29,6 +29,8 @@ typedef int64_t  s64;
 
 #define __LITTLE_ENDIAN 1234
 
+#include "rtw_basic_types.h"
+
 /* Macro de log du cœur Linux, utilisée telle quelle dans fwdl.c */
 #include "osdep_macos.h"
 #define RTW_INFO(fmt, ...) rtw_macos_log(fmt, ##__VA_ARGS__)

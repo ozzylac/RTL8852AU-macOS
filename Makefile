@@ -36,35 +36,26 @@ MAC      := $(RTL)/hal_g6/mac
 
 RTL_CFLAGS := $(COMMON) -std=gnu11 \
             -DPHL_PLATFORM_MACOS -DCONFIG_RTL8852A -DCONFIG_USB_HCI -DCONFIG_PHL_ARCH \
+            -DCONFIG_CMD_DISP -DCONFIG_WIFI_6 -DUSE_TRUE_PHY \
             -include $(SRC_DIR)/osdep/rtw_macos_types.h -I$(SRC_DIR)/osdep \
             -I$(RTL) -I$(RTL)/hal_g6 -I$(MAC) \
             -Wno-pointer-sign -Wno-sign-conversion -Wno-unused-variable \
             -Wno-unused-function -Wno-unused-but-set-variable
 
-# phl/hal_g6/mac/mac.mk, pour CONFIG_RTL8852A et CONFIG_USB_HCI
-MAC_SRCS := mac_ax.c \
-            $(addprefix mac_ax/, addr_cam.c cmac_tx.c coex.c cpuio.c dbgpkg.c \
-              dbgport_hw.c dbg_cmd.c dle.c efuse.c fwcmd.c fwdl.c fwofld.c gpio.c \
-              hci_fc.c hdr_conv.c hw_seq.c h2c_agg.c hw.c hwamsdu.c init.c \
-              la_mode.c mcc.c mport.c phy_rpt.c power_saving.c pwr.c p2p.c role.c \
-              rx_filter.c rx_forwarding.c ser.c security_cam.c sounding.c status.c \
-              tblupd.c tcpip_checksum_offload.c trx_desc.c trxcfg.c twt.c wowlan.c \
-              flash.c spatial_reuse.c pwr_seq_func.c phy_misc.c _usb.c) \
-            $(addprefix mac_ax/mac_8852a/, gpio_8852a.c init_8852a.c \
-              pwr_seq_8852a.c _usb_8852a.c) \
-            $(addprefix fw_ax/rtl8852a/, hal8852a_fw.c hal8852a_fw_log.c)
+# Liste des fichiers Realtek (générée depuis phl/phl.mk)
+include realtek/sources.mk
 
-RTL_OBJS := $(patsubst %.c,$(BUILD)/rtl/%.o,$(MAC_SRCS))
+RTL_OBJS := $(patsubst %.c,$(BUILD)/rtl/%.o,$(RTL_SRCS))
 
 # Fichiers C macOS compilés avec les réglages Realtek
-OSDEP_C  := hal_bb_macos.c rtw_mac_glue.c
+OSDEP_C  := rtw_core_macos.c
 RTL_OBJS += $(patsubst %.c,$(BUILD)/rtl/osdep/%.o,$(OSDEP_C))
 RTL_HDRS := $(shell find $(RTL) -name '*.h') $(wildcard $(SRC_DIR)/osdep/*.h)
 
 # --- Kext ----------------------------------------------------------------------
 
 OBJS     := $(BUILD)/obj/RTL8852AU.o $(BUILD)/obj/RtlUsbIo.o $(BUILD)/obj/RtlPower.o \
-            $(BUILD)/obj/osdep_macos.o $(BUILD)/obj/kmod_info.o
+            $(BUILD)/obj/osdep_macos.o $(BUILD)/obj/osdep_sync.o $(BUILD)/obj/kmod_info.o
 BUNDLE   := $(BUILD)/$(KEXT).kext
 
 .PHONY: all clean
@@ -83,7 +74,7 @@ $(BUILD)/obj/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/rtl/%.o: $(MAC)/%.c $(RTL_HDRS)
+$(BUILD)/rtl/%.o: $(RTL)/%.c $(RTL_HDRS)
 	@mkdir -p $(dir $@)
 	@echo "CC   $<"
 	@$(CC) $(RTL_CFLAGS) -c $< -o $@

@@ -16,6 +16,7 @@
 #include <kern/thread_call.h>
 
 #include "RtlUsbIo.hpp"
+#include "osdep/rtw_core_macos.h"
 
 class RTL8852AU : public IOService {
     OSDeclareDefaultStructors(RTL8852AU)
@@ -30,12 +31,17 @@ private:
     bool probeChip();
     void powerOn();
     void publishLog();
+    void publishCore();
+    void publishNetworks();
     static void powerOnThread(thread_call_param_t self, thread_call_param_t);
 
     IOUSBHostInterface *interface {nullptr};
     RtlUsbIo io;
     uint8_t cutVersion {0};
     thread_call_t powerCall {nullptr};
+    volatile bool stopping {false};
+    uint8_t usbSpeed {2};
+    rtw_macos_core core {};
 };
 
 #endif /* RTL8852AU_hpp */
