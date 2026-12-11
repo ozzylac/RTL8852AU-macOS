@@ -24,6 +24,9 @@
 #include <libkern/c++/OSString.h>
 #include <os/log.h>
 #include <kern/clock.h>
+#include <sys/kauth.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSBoolean.h>
 
 // IOLog n'est plus conservé dans le journal unifié : on passe par os_log.
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "RTL8852AU: " fmt, ##__VA_ARGS__)
@@ -82,6 +85,10 @@ bool RTL8852AU::start(IOService *provider)
     // La mise sous tension fait des centaines de requêtes USB et des attentes :
     // on la lance à part pour que start() rende la main tout de suite et ne
     // puisse jamais retarder le démarrage de macOS.
+    reqLock = IOLockAlloc();
+    connectCall = thread_call_allocate(connectThread, this);
+    statusCall = thread_call_allocate(statusThread, this);
+
     if (probeChip()) {
         powerCall = thread_call_allocate(powerOnThread, this);
         if (powerCall != nullptr) {
@@ -115,9 +122,32 @@ void RTL8852AU::stop(IOService *provider)
         powerCall = nullptr;
     }
 
+    // Connexion en cours : on l'interrompt, puis on attend la fin des tâches.
+    // statusWork se reprogramme tant que stopping est faux : deux passes.
+    rtw_macos_core_abort_connect(&core);
+    for (int pass = 0; pass < 2; pass++) {
+        if (connectCall != nullptr)
+            thread_call_cancel_wait(connectCall);
+        if (statusCall != nullptr)
+            thread_call_cancel_wait(statusCall);
+    }
+    if (connectCall != nullptr) {
+        thread_call_free(connectCall);
+        connectCall = nullptr;
+    }
+    if (statusCall != nullptr) {
+        thread_call_free(statusCall);
+        statusCall = nullptr;
+    }
+
     rtw_macos_core_stop(&core);
     io.free();
     rtw_macos_log_fini();
+    if (reqLock != nullptr) {
+        bzero(reqPmk, sizeof(reqPmk));
+        IOLockFree(reqLock);
+        reqLock = nullptr;
+    }
 
     if (interface != nullptr) {
         interface->close(this);
@@ -206,6 +236,8 @@ void RTL8852AU::powerOn()
     publishLog();
     if (status != 0 || stopping)
         return;
+    coreReady = true;
+    scheduleStatus();
 
     status = rtw_macos_core_scan(&core);
     LOG("scan demandé : %u", status);
@@ -231,6 +263,179 @@ void RTL8852AU::powerOn()
     publishCore();
     publishNetworks();
     publishLog();
+}
+
+// --- Étape 5 : connexion ---------------------------------------------------------
+
+static const char *linkStateName(uint32_t st)
+{
+    switch (st) {
+        case RTW_MACOS_LINK_IDLE:         return "inactif";
+        case RTW_MACOS_LINK_SEARCH:       return "recherche";
+        case RTW_MACOS_LINK_PREPARE:      return "préparation";
+        case RTW_MACOS_LINK_AUTH:         return "authentification";
+        case RTW_MACOS_LINK_ASSOC:        return "association";
+        case RTW_MACOS_LINK_HANDSHAKE:    return "échange de clés";
+        case RTW_MACOS_LINK_CONNECTED:    return "connecté";
+        case RTW_MACOS_LINK_FAILED:       return "échec";
+        case RTW_MACOS_LINK_DISCONNECTED: return "déconnecté par la box";
+        default:                          return "?";
+    }
+}
+
+static const char *linkErrorName(uint32_t err)
+{
+    switch (err) {
+        case RTW_MACOS_LERR_NONE:           return "aucune";
+        case RTW_MACOS_LERR_NOT_FOUND:      return "réseau introuvable";
+        case RTW_MACOS_LERR_UNSUPPORTED:    return "sécurité non prise en charge (WPA2-PSK/CCMP seulement)";
+        case RTW_MACOS_LERR_PHL:            return "erreur interne Realtek";
+        case RTW_MACOS_LERR_TX:             return "envoi impossible";
+        case RTW_MACOS_LERR_AUTH_TIMEOUT:   return "pas de réponse à l'authentification";
+        case RTW_MACOS_LERR_AUTH_REFUSED:   return "authentification refusée";
+        case RTW_MACOS_LERR_ASSOC_TIMEOUT:  return "pas de réponse à l'association";
+        case RTW_MACOS_LERR_ASSOC_REFUSED:  return "association refusée";
+        case RTW_MACOS_LERR_EAPOL_TIMEOUT:  return "échange de clés : la box ne répond pas";
+        case RTW_MACOS_LERR_BAD_MIC:        return "mot de passe incorrect";
+        case RTW_MACOS_LERR_BAD_KEYDATA:    return "clé de groupe illisible";
+        case RTW_MACOS_LERR_KEY_INSTALL:    return "installation des clés impossible";
+        case RTW_MACOS_LERR_DEAUTH:         return "déconnecté par la box";
+        case RTW_MACOS_LERR_ABORTED:        return "interrompu";
+        default:                            return "?";
+    }
+}
+
+IOReturn RTL8852AU::setProperties(OSObject *properties)
+{
+    OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+    if (dict == nullptr)
+        return kIOReturnBadArgument;
+
+    // Rejoindre un réseau change la configuration réseau du Mac : root seulement.
+    if (!kauth_cred_issuser(kauth_cred_get()))
+        return kIOReturnNotPrivileged;
+    if (reqLock == nullptr || connectCall == nullptr)
+        return kIOReturnNotReady;
+
+    if (dict->getObject("RTL Disconnect") != nullptr) {
+        IOLockLock(reqLock);
+        reqDisconnect = true;
+        IOLockUnlock(reqLock);
+        rtw_macos_core_abort_connect(&core);
+        thread_call_enter(connectCall);
+        return kIOReturnSuccess;
+    }
+
+    OSDictionary *req = OSDynamicCast(OSDictionary, dict->getObject("RTL Connect"));
+    if (req == nullptr)
+        return kIOReturnUnsupported;
+
+    OSString *ssid = OSDynamicCast(OSString, req->getObject("SSID"));
+    OSData *pmk = OSDynamicCast(OSData, req->getObject("PMK"));
+    if (ssid == nullptr || pmk == nullptr || pmk->getLength() != 32 ||
+        ssid->getLength() == 0 || ssid->getLength() > 32)
+        return kIOReturnBadArgument;
+    if (!coreReady)
+        return kIOReturnNotReady;
+
+    IOLockLock(reqLock);
+    reqDisconnect = false;
+    reqSsidLen = static_cast<uint8_t>(ssid->getLength());
+    memcpy(reqSsid, ssid->getCStringNoCopy(), reqSsidLen);
+    reqSsid[reqSsidLen] = '\0';
+    memcpy(reqPmk, pmk->getBytesNoCopy(), 32);
+    IOLockUnlock(reqLock);
+
+    // Une connexion déjà en cours s'arrête ; la nouvelle suit.
+    rtw_macos_core_abort_connect(&core);
+    thread_call_enter(connectCall);
+    return kIOReturnSuccess;
+}
+
+void RTL8852AU::connectThread(thread_call_param_t self, thread_call_param_t)
+{
+    static_cast<RTL8852AU *>(self)->connectWork();
+}
+
+void RTL8852AU::connectWork()
+{
+    char ssid[33];
+    uint8_t ssidLen, pmk[32];
+    bool disconnect;
+
+    if (stopping || !coreReady)
+        return;
+
+    IOLockLock(reqLock);
+    disconnect = reqDisconnect;
+    ssidLen = reqSsidLen;
+    memcpy(ssid, reqSsid, sizeof(ssid));
+    memcpy(pmk, reqPmk, sizeof(pmk));
+    bzero(reqPmk, sizeof(reqPmk));
+    reqSsidLen = 0;
+    reqDisconnect = false;
+    IOLockUnlock(reqLock);
+
+    if (disconnect) {
+        rtw_macos_core_disconnect(&core);
+    } else if (ssidLen != 0) {
+        LOG("connexion à « %s »", ssid);
+        uint32_t st = rtw_macos_core_connect(&core, ssid, ssidLen, pmk);
+        LOG("connexion : résultat %u, état %u, erreur %u", st,
+            core.link_state, core.link_error);
+    }
+    bzero(pmk, sizeof(pmk));
+    publishLink();
+    publishLog();
+}
+
+void RTL8852AU::statusThread(thread_call_param_t self, thread_call_param_t)
+{
+    static_cast<RTL8852AU *>(self)->statusWork();
+}
+
+void RTL8852AU::scheduleStatus()
+{
+    if (stopping || statusCall == nullptr)
+        return;
+    uint64_t deadline = 0;
+    clock_interval_to_deadline(2, kSecondScale, &deadline);
+    thread_call_enter_delayed(statusCall, deadline);
+}
+
+// Toutes les 2 s : liaison perdue ? et mise à jour des propriétés.
+void RTL8852AU::statusWork()
+{
+    if (stopping)
+        return;
+    rtw_macos_core_poll(&core);
+    publishLink();
+    publishCore();
+    scheduleStatus();
+}
+
+void RTL8852AU::publishLink()
+{
+    setProperty("RTL Link State", core.link_state, 32);
+    setProperty("RTL Link State Name", linkStateName(core.link_state));
+    setProperty("RTL Link Error", core.link_error, 32);
+    setProperty("RTL Link Error Name", linkErrorName(core.link_error));
+    setProperty("RTL Link Status Code", core.link_status, 16);
+
+    const rtw_macos_bss &b = core.link_bss;
+    if (b.ssid_len != 0) {
+        char bssid[24];
+        snprintf(bssid, sizeof(bssid), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 b.bssid[0], b.bssid[1], b.bssid[2], b.bssid[3], b.bssid[4], b.bssid[5]);
+        setProperty("RTL Link SSID", b.ssid);
+        setProperty("RTL Link BSSID", bssid);
+        setProperty("RTL Link Channel", b.channel, 8);
+    }
+    setProperty("RTL Link AID", core.link_aid, 16);
+    setProperty("RTL Link TX Frames", core.link_tx_frames, 32);
+    setProperty("RTL Link EAPOL RX", core.link_eapol_rx, 32);
+    setProperty("RTL Link RX Data", core.link_rx_data, 32);
+    setProperty("RTL Link RX Decrypted", core.link_rx_decrypted, 32);
 }
 
 void RTL8852AU::publishCore()

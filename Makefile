@@ -48,7 +48,7 @@ include realtek/sources.mk
 RTL_OBJS := $(patsubst %.c,$(BUILD)/rtl/%.o,$(RTL_SRCS))
 
 # Fichiers C macOS compilés avec les réglages Realtek
-OSDEP_C  := rtw_core_macos.c
+OSDEP_C  := rtw_core_macos.c rtw_mlme_macos.c rtw_wpa_crypto.c
 RTL_OBJS += $(patsubst %.c,$(BUILD)/rtl/osdep/%.o,$(OSDEP_C))
 RTL_HDRS := $(shell find $(RTL) -name '*.h') $(wildcard $(SRC_DIR)/osdep/*.h)
 
@@ -94,3 +94,10 @@ $(BUNDLE): $(OBJS) $(RTL_OBJS) $(SRC_DIR)/Info.plist
 
 clean:
 	rm -rf $(BUILD)
+
+# Outil en ligne de commande (espace utilisateur)
+$(BUILD)/rtlctl: tools/rtlctl.c
+	@mkdir -p $(BUILD)
+	xcrun clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 -framework IOKit -framework CoreFoundation $< -o $@
+
+rtlctl: $(BUILD)/rtlctl

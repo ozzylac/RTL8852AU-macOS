@@ -13,6 +13,7 @@
 #include "phl_api.h"
 #include "phl_scan.h"
 #include "rtw_core_macos.h"
+#include "rtw_core_priv.h"
 
 /* Valeurs du pilote Linux (os_dep/linux/rtw_cfg.c, include/autoconf.h) */
 #define MACOS_MAX_XMITBUF_SZ		20480
@@ -31,9 +32,17 @@ static struct rtw_macos_core *g_core;
 
 /* --- Réseaux vus ------------------------------------------------------------------ */
 
+struct bss_ies {
+	u16 bcn_interval;
+	u8 rates_len;
+	u8 rates[12];
+	u8 rsn_len;
+	u8 rsn[RTW_MACOS_RSN_MAX];
+};
+
 static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		       const u8 *ssid, u8 ssid_len, u8 channel, s8 rssi_dbm,
-		       u16 capability)
+		       u16 capability, const struct bss_ies *ies)
 {
 	struct rtw_macos_bss *b = NULL;
 	u32 i;
@@ -59,6 +68,13 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		if (rssi_dbm != 0)
 			b->rssi_dbm = rssi_dbm;
 		b->capability = capability;
+		b->bcn_interval = ies->bcn_interval;
+		if (ies->rates_len != 0) {
+			b->rates_len = ies->rates_len;
+			memcpy(b->rates, ies->rates, ies->rates_len);
+		}
+		b->rsn_len = ies->rsn_len;
+		memcpy(b->rsn, ies->rsn, ies->rsn_len);
 		b->seen++;
 	}
 	rtw_macos_mutex_unlock(core->bss_lock);
@@ -75,12 +91,15 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 	u8 ssid_len = 0;
 	u8 channel = rx_channel;
 	u16 cap;
+	struct bss_ies ies;
 
 	if (len < 24 + 12)
 		return;
 	if (frame[0] != 0x80 && frame[0] != 0x50)
 		return;
 
+	memset(&ies, 0, sizeof(ies));
+	ies.bcn_interval = (u16)(frame[24 + 8] | (frame[24 + 9] << 8));
 	cap = (u16)(frame[24 + 10] | (frame[24 + 11] << 8));
 	ie = frame + 24 + 12;
 	left = len - (24 + 12);
@@ -96,13 +115,21 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 				ssid_len = 0;
 		} else if (ie[0] == 3 && ie[1] == 1) {
 			channel = ie[2];
+		} else if (ie[0] == 1 || ie[0] == 50) {
+			/* débits pris en charge, puis débits étendus */
+			u8 k;
+			for (k = 0; k < ie[1] && ies.rates_len < sizeof(ies.rates); k++)
+				ies.rates[ies.rates_len++] = ie[2 + k];
+		} else if (ie[0] == 48 && ie[1] + 2u <= RTW_MACOS_RSN_MAX) {
+			ies.rsn_len = ie[1] + 2;
+			memcpy(ies.rsn, ie, ies.rsn_len);
 		}
 		left -= ie[1] + 2u;
 		ie += ie[1] + 2u;
 	}
 
 	core->beacons++;
-	bss_update(core, frame + 16, ssid, ssid_len, channel, rssi_dbm, cap);
+	bss_update(core, frame + 16, ssid, ssid_len, channel, rssi_dbm, cap, &ies);
 }
 
 /* rtw_core_rx_process() : vide la file de réception de la PHL. */
@@ -130,8 +157,10 @@ static enum rtw_phl_status core_rx_process(void *drv_priv)
 		if (rx->phy_info.is_valid)
 			rssi = (s8)((int)rx->phy_info.rssi - PHL_MAX_RSSI);
 
-		if (frame != NULL && !rx->mdata.crc32 && !rx->mdata.icverr)
+		if (frame != NULL && !rx->mdata.crc32 && !rx->mdata.icverr) {
 			parse_mgmt(core, frame, len, core->cur_scan_ch, rssi);
+			rtw_mlme_rx(core, frame, len);
+		}
 
 		/* Tampon copié par la PHL (_os_alloc_netbuf) : il nous revient. */
 		if (rx->os_priv != NULL) {
@@ -146,7 +175,7 @@ static enum rtw_phl_status core_rx_process(void *drv_priv)
 static enum rtw_phl_status core_tx_recycle(void *drv_priv,
 					   struct rtw_xmit_req *txreq)
 {
-	return RTW_PHL_STATUS_SUCCESS;
+	return rtw_mlme_tx_recycle(txreq);
 }
 
 /* phl_cmd_ser.c ne le définit qu'avec CONFIG_PHL_CMD_SER (absent sous Linux
@@ -298,6 +327,7 @@ void rtw_macos_core_stop(struct rtw_macos_core *core)
 {
 	if (core->phl != NULL) {
 		if (core->wrole != NULL) {
+			rtw_mlme_deinit(core);
 			rtw_phl_wifi_role_free(core->phl, WROLE(core)->id);
 			core->wrole = NULL;
 		}

@@ -36,6 +36,9 @@ enum rtw_macos_scan_state {
 	RTW_MACOS_SCAN_FAILED,
 };
 
+#define RTW_MACOS_RSN_MAX 64
+#define RTW_MACOS_FRAME_MAX 600
+
 struct rtw_macos_bss {
 	uint8_t bssid[6];
 	uint8_t ssid_len;
@@ -44,6 +47,43 @@ struct rtw_macos_bss {
 	int8_t rssi_dbm;
 	uint16_t capability;
 	uint32_t seen;
+	uint16_t bcn_interval;
+	uint8_t rates_len;
+	uint8_t rates[12];          /* éléments 1 et 50, valeurs brutes */
+	uint8_t rsn_len;            /* élément 48 complet (id + longueur + corps) */
+	uint8_t rsn[RTW_MACOS_RSN_MAX];
+};
+
+/* Étape 5 : état de la connexion */
+enum rtw_macos_link_state {
+	RTW_MACOS_LINK_IDLE = 0,
+	RTW_MACOS_LINK_SEARCH,      /* recherche du réseau (scan si besoin) */
+	RTW_MACOS_LINK_PREPARE,     /* station de la box, canal */
+	RTW_MACOS_LINK_AUTH,        /* authentification ouverte */
+	RTW_MACOS_LINK_ASSOC,       /* association */
+	RTW_MACOS_LINK_HANDSHAKE,   /* échange de clés WPA2 en 4 temps */
+	RTW_MACOS_LINK_CONNECTED,
+	RTW_MACOS_LINK_FAILED,
+	RTW_MACOS_LINK_DISCONNECTED,
+};
+
+/* Raison d'un échec (link_error) */
+enum rtw_macos_link_error {
+	RTW_MACOS_LERR_NONE = 0,
+	RTW_MACOS_LERR_NOT_FOUND,       /* SSID absent du scan */
+	RTW_MACOS_LERR_UNSUPPORTED,     /* pas de WPA2-PSK/CCMP, ou PMF obligatoire */
+	RTW_MACOS_LERR_PHL,             /* appel PHL en échec (link_status = code) */
+	RTW_MACOS_LERR_TX,              /* envoi impossible */
+	RTW_MACOS_LERR_AUTH_TIMEOUT,
+	RTW_MACOS_LERR_AUTH_REFUSED,    /* link_status = code 802.11 */
+	RTW_MACOS_LERR_ASSOC_TIMEOUT,
+	RTW_MACOS_LERR_ASSOC_REFUSED,   /* link_status = code 802.11 */
+	RTW_MACOS_LERR_EAPOL_TIMEOUT,
+	RTW_MACOS_LERR_BAD_MIC,         /* mot de passe faux, le plus souvent */
+	RTW_MACOS_LERR_BAD_KEYDATA,
+	RTW_MACOS_LERR_KEY_INSTALL,
+	RTW_MACOS_LERR_DEAUTH,          /* link_status = raison 802.11 */
+	RTW_MACOS_LERR_ABORTED,
 };
 
 struct rtw_macos_core {
@@ -69,6 +109,37 @@ struct rtw_macos_core {
 	void *bss_lock;
 	uint32_t bss_num;
 	struct rtw_macos_bss bss[RTW_MACOS_MAX_BSS];
+
+	/* --- Connexion (rtw_mlme_macos.c) --- */
+	volatile uint32_t link_state;
+	volatile uint32_t link_error;
+	volatile uint16_t link_status;  /* code de statut ou de raison 802.11 */
+	volatile uint8_t link_abort;
+	struct rtw_macos_bss link_bss;  /* réseau visé */
+	uint16_t link_aid;
+	uint32_t link_tx_frames;
+	uint32_t link_eapol_rx;
+	uint32_t link_rx_data;          /* trames de données reçues de la box */
+	uint32_t link_rx_decrypted;     /* dont chiffrées et déchiffrées par la puce */
+	void *ap_sta;                   /* struct rtw_phl_stainfo_t * */
+	void *link_evt;
+	uint16_t tx_seq;
+
+	/* Trames reçues pour le thread de connexion (protégées par bss_lock) */
+	uint8_t mgmt_rx[RTW_MACOS_FRAME_MAX];
+	uint32_t mgmt_rx_len;
+	uint8_t eapol_rx[RTW_MACOS_FRAME_MAX];
+	uint32_t eapol_rx_len;
+
+	/* Secrets : jamais publiés */
+	uint8_t pmk[32];
+	uint8_t ptk[48];
+	uint8_t gtk[32];
+	uint8_t gtk_len;
+	uint8_t gtk_idx;
+	uint8_t rsn_ie[24];             /* notre élément RSN (assoc + message 2) */
+	uint8_t rsn_ie_len;
+	uint8_t eapol_version;
 };
 
 // drv_priv : la struct rtw_macos_dev passée à la PHL. Bloquant.
@@ -79,6 +150,16 @@ void rtw_macos_core_stop(struct rtw_macos_core *core);
 uint32_t rtw_macos_core_scan(struct rtw_macos_core *core);
 uint32_t rtw_macos_core_copy_bss(struct rtw_macos_core *core,
                                  struct rtw_macos_bss *out, uint32_t max);
+
+// Étape 5. Bloquant (jusqu'à ~20 s) : à appeler depuis un thread.
+// pmk : PBKDF2-SHA1(mot de passe, SSID, 4096, 32), calculé côté utilisateur.
+uint32_t rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
+                                uint8_t ssid_len, const uint8_t pmk[32]);
+void rtw_macos_core_disconnect(struct rtw_macos_core *core);
+// Interrompt une connexion en cours (appelable de n'importe quel thread).
+void rtw_macos_core_abort_connect(struct rtw_macos_core *core);
+// Défait une liaison perdue ; à appeler régulièrement depuis un thread.
+void rtw_macos_core_poll(struct rtw_macos_core *core);
 
 #ifdef __cplusplus
 }

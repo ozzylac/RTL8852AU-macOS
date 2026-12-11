@@ -28,20 +28,22 @@
 			<string>RTL8852AU</string>
 			<key>IOProviderClass</key>
 			<string>IOUSBHostInterface</string>
-			<key>idVendor</key>
-			<integer>9047</integer>
-			<key>idProduct</key>
-			<integer>319</integer>
 			<key>bConfigurationValue</key>
 			<integer>1</integer>
 			<key>bInterfaceNumber</key>
 			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>319</integer>
+			<key>idVendor</key>
+			<integer>9047</integer>
 		</dict>
 	</dict>
 	<key>OSBundleLibraries</key>
 	<dict>
 		<key>com.apple.iokit.IOUSBHostFamily</key>
 		<string>1.2</string>
+		<key>com.apple.kpi.bsd</key>
+		<string>19.0</string>
 		<key>com.apple.kpi.iokit</key>
 		<string>19.0</string>
 		<key>com.apple.kpi.libkern</key>
