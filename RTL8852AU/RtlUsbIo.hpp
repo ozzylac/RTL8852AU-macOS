@@ -13,7 +13,9 @@
 #define RtlUsbIo_hpp
 
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
+#include <IOKit/usb/IOUSBHostPipe.h>
 
 // include/usb_ops.h
 #define REALTEK_USB_VENQT_READ      0xC0
@@ -25,6 +27,12 @@
 
 // include/hal_com.h / usb_ops.h : taille max d'une requête vendor
 #define MAX_VENDOR_REQ_CMD_SIZE     254
+
+// Endpoints bulk OUT, numérotés dans l'ordre des descripteurs comme
+// RtOutPipe[] (os_dep/linux/usb_intf.c) : c'est le « bulk id » de mac_ax.
+#define RTL_MAX_BULKOUT             8
+#define RTL_BULKOUT_BUF_SIZE        (32 * 1024)
+#define RTL_BULKOUT_TIMEOUT_MS      1000
 
 class RtlUsbIo {
 public:
@@ -42,6 +50,14 @@ public:
     IOReturn write16(uint32_t addr, uint16_t val);
     IOReturn write32(uint32_t addr, uint32_t val);
     IOReturn writeMem(uint32_t addr, const void *data, uint16_t len);
+    IOReturn readRaw(uint32_t addr, void *data, uint16_t len);
+
+    // Ouvre les endpoints bulk OUT (après init). Renvoie leur nombre.
+    uint8_t openBulkOut();
+    // Envoi synchrone sur le bulk OUT n° bulkId, suivi d'un paquet vide si
+    // la longueur est un multiple de la taille de paquet (URB_ZERO_PACKET).
+    IOReturn bulkWrite(uint8_t bulkId, const void *data, uint32_t len);
+    uint8_t bulkOutAddress(uint8_t bulkId) const;
 
 private:
     IOReturn vendorRequest(bool read, uint32_t addr, void *data, uint16_t len);
@@ -49,6 +65,13 @@ private:
     IOUSBHostInterface *interface {nullptr};
     IOLock *lock {nullptr};
     uint8_t *buffer {nullptr};
+
+    IOLock *bulkLock {nullptr};
+    IOBufferMemoryDescriptor *bulkBuffer {nullptr};
+    IOUSBHostPipe *outPipes[RTL_MAX_BULKOUT] {};
+    uint8_t outAddr[RTL_MAX_BULKOUT] {};
+    uint16_t outMaxPacket[RTL_MAX_BULKOUT] {};
+    uint8_t numOut {0};
 };
 
 #endif /* RtlUsbIo_hpp */

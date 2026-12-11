@@ -5,18 +5,24 @@
 //  Étape 1 : s'attacher à l'interface 0 de la clé et publier ses
 //  descripteurs USB dans le registre IOKit.
 //  Étape 2 : lire les registres d'identification de la puce (lecture seule).
+//  Étape 3 : allumer la puce et charger le firmware avec le code MAC de
+//  Realtek (realtek/phl/hal_g6/mac), via osdep/rtw_mac_glue.c.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
 
 #include "RTL8852AU.hpp"
 #include "RtlPower.hpp"
+#include "osdep/rtw_mac_glue.h"
+#include "osdep/rtw_macos_log.h"
+#include "osdep/osdep_macos.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/usb/IOUSBHostDevice.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
 #include <os/log.h>
 
 // IOLog n'est plus conservé dans le journal unifié : on passe par os_log.
@@ -62,6 +68,8 @@ bool RTL8852AU::start(IOService *provider)
         return false;
     }
 
+    rtw_macos_log_init();
+
     if (!io.init(interface)) {
         LOG("impossible d'initialiser la couche USB");
         interface->close(this);
@@ -99,12 +107,16 @@ void RTL8852AU::stop(IOService *provider)
 
     // didTerminate a déjà coupé les requêtes USB : le thread se termine vite.
     if (powerCall != nullptr) {
-        thread_call_cancel_wait(powerCall);
+        // true : l'appel n'avait pas commencé, son retain() n'a pas été relâché.
+        if (thread_call_cancel_wait(powerCall))
+            release();
         thread_call_free(powerCall);
         powerCall = nullptr;
     }
 
+    rtw_macos_mac_stop();
     io.free();
+    rtw_macos_log_fini();
 
     if (interface != nullptr) {
         interface->close(this);
@@ -170,26 +182,70 @@ bool RTL8852AU::probeChip()
     return chipId == CHIP_ID_HW_DEF_8852A;
 }
 
-// Étape 3a : mise sous tension de la partie MAC (pas encore de firmware).
-// Si la puce est déjà allumée, on l'éteint puis on la rallume, comme init.c.
+// Étape 3 : rtw_hal_mac_hal_fast_init() de Realtek : allumage (avec
+// extinction préalable si la puce est déjà allumée), préparation de la DMA,
+// puis chargement du firmware intégré par le bulk OUT des commandes H2C.
 void RTL8852AU::powerOn()
 {
-    RtlPowerResult r = rtlMacPowerOn(io, cutVersion);
+    uint8_t numOut = io.openBulkOut();
+    setProperty("RTL Bulk Out Count", numOut, 8);
 
-    LOG("power on : status %u, état %u -> %u, USB %u, addr 0x%04x",
-        r.status, r.stateBefore, r.stateAfter, r.usbMode, r.failedAddr);
+    rtw_macos_mac_result r;
+    uint32_t status = rtw_macos_mac_start(&io, &r);
 
-    setProperty("RTL Power Status", r.status, 32);
-    setProperty("RTL Power State Before", r.stateBefore, 8);
-    setProperty("RTL Power State After", r.stateAfter, 8);
-    setProperty("RTL USB Mode", r.usbMode, 8);
-    setProperty("RTL Power Cycled", r.cycled);
-    if (r.cycled) {
-        setProperty("RTL Power Off Status", r.offStatus, 32);
-        setProperty("RTL Power State Between", r.stateBetween, 8);
+    LOG("mac start : étape %u, status %u, firmware %u.%u.%u.%u %s",
+        r.step, status, r.fw_major, r.fw_minor, r.fw_sub, r.fw_idx,
+        r.fw_ready ? "prêt" : "non prêt");
+
+    setProperty("RTL MAC Step", r.step, 32);
+    setProperty("RTL MAC Status", r.status, 32);
+    setProperty("RTL MAC Chip ID", r.chip_id, 8);
+    setProperty("RTL MAC CV", r.cv, 8);
+    setProperty("RTL MAC Power State", r.pwr_state, 8);
+    setProperty("RTL FW Ready", r.fw_ready != 0);
+
+    char ver[32];
+    snprintf(ver, sizeof(ver), "%u.%u.%u.%u", r.fw_major, r.fw_minor, r.fw_sub, r.fw_idx);
+    setProperty("RTL FW Version", ver);
+
+    setProperty("RTL H2C Bulk ID", r.h2c_bulk_id, 8);
+    setProperty("RTL H2C Endpoint", io.bulkOutAddress(r.h2c_bulk_id), 8);
+    setProperty("RTL TX Count", r.tx_count, 32);
+    setProperty("RTL TX Bytes", r.tx_bytes, 32);
+    setProperty("RTL TX Errors", r.tx_errors, 32);
+    setProperty("RTL IO Errors", rtw_macos_io_errors, 32);
+    if (rtw_macos_io_errors != 0) {
+        setProperty("RTL IO Last Error", rtw_macos_io_last_error, 32);
+        setProperty("RTL IO Last Addr", rtw_macos_io_last_addr, 32);
     }
-    if (r.status != MACSUCCESS)
-        setProperty("RTL Power Failed Addr", r.failedAddr, 16);
+
+    publishLog();
+}
+
+// Derniers messages du code Realtek, lisibles avec :
+//   ioreg -r -c RTL8852AU -l -w0 | grep "RTL Log"
+void RTL8852AU::publishLog()
+{
+    char (*lines)[RTW_LOG_LINE_LEN] = static_cast<char (*)[RTW_LOG_LINE_LEN]>(
+        IOMalloc(RTW_LOG_LINES * RTW_LOG_LINE_LEN));
+    if (lines == nullptr)
+        return;
+
+    uint32_t n = rtw_macos_log_copy(lines, RTW_LOG_LINES);
+    OSArray *array = OSArray::withCapacity(n > 0 ? n : 1);
+    if (array != nullptr) {
+        for (uint32_t i = 0; i < n; i++) {
+            OSString *str = OSString::withCString(lines[i]);
+            if (str != nullptr) {
+                array->setObject(str);
+                str->release();
+            }
+        }
+        setProperty("RTL Log", array);
+        array->release();
+    }
+
+    IOFree(lines, RTW_LOG_LINES * RTW_LOG_LINE_LEN);
 }
 
 void RTL8852AU::logDescriptors()

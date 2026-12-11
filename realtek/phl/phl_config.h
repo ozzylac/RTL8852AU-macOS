@@ -18,7 +18,8 @@
 /* Define correspoding PHL Feature based on information from the Core */
 #ifdef PHL_PLATFORM_AP
 #define PHL_FEATURE_AP
-#elif defined(PHL_PLATFORM_LINUX) || defined(PHL_PLATFORM_WINDOWS)
+#elif defined(PHL_PLATFORM_LINUX) || defined(PHL_PLATFORM_WINDOWS) || \
+	defined(PHL_PLATFORM_MACOS)
 #define PHL_FEATURE_NIC
 #else
 #define PHL_FEATURE_NONE

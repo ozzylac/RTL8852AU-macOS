@@ -36,7 +36,8 @@ enum lock_type {
 	#define NULL	((void *)0)
 	#endif
 
-	#ifndef __cplusplus
+	/* macOS : bool vient déjà de <stdbool.h>, comme sous Linux */
+	#if !defined(__cplusplus) && !defined(bool)
 	typedef unsigned char bool;
 	#endif
 
@@ -130,6 +131,35 @@ enum lock_type {
 	#else
 	#define PLATFOM_IS_LITTLE_ENDIAN 0
 	#endif
+
+#elif defined(PHL_PLATFORM_MACOS)
+	/* u8..s64 viennent de rtw_macos_types.h (RTL8852AU/osdep). Les objets
+	 * système sont des pointeurs opaques gérés par osdep_macos.cpp. */
+	#define MAC_ALEN 6
+	#define _dma unsigned long
+
+	#define _os_timer void *
+	#define _os_lock void *
+	#define _os_mutex void *
+	#define _os_sema void *
+	#define _os_event void *
+	#define _os_list struct list_head
+	#define _os_atomic volatile int
+	#define _os_dbgdump(_fmt, ...)
+	#define KERN_CONT
+	#define _os_assert(_expr)
+	#define _os_warn_on(_cond)
+	#define _os_spinlockfg unsigned long
+
+	#define _os_tasklet void *
+	#define _os_thread void *
+	#define _os_workitem void *
+
+	#define	_os_path_sep "/"
+	#define HAL_FILE_CONFIG_PATH	""
+	#define FW_FILE_CONFIG_PATH	""
+
+	#define PLATFOM_IS_LITTLE_ENDIAN 1
 
 #else
 

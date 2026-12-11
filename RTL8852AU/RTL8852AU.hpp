@@ -29,6 +29,7 @@ private:
     void logDescriptors();
     bool probeChip();
     void powerOn();
+    void publishLog();
     static void powerOnThread(thread_call_param_t self, thread_call_param_t);
 
     IOUSBHostInterface *interface {nullptr};

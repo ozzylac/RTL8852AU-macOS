@@ -13,8 +13,9 @@
 bool RtlUsbIo::init(IOUSBHostInterface *iface)
 {
     lock = IOLockAlloc();
+    bulkLock = IOLockAlloc();
     buffer = static_cast<uint8_t *>(IOMalloc(MAX_VENDOR_REQ_CMD_SIZE));
-    if (lock == nullptr || buffer == nullptr) {
+    if (lock == nullptr || bulkLock == nullptr || buffer == nullptr) {
         free();
         return false;
     }
@@ -26,6 +27,22 @@ bool RtlUsbIo::init(IOUSBHostInterface *iface)
 void RtlUsbIo::free()
 {
     detach();
+
+    for (uint8_t i = 0; i < RTL_MAX_BULKOUT; i++) {
+        if (outPipes[i] != nullptr) {
+            outPipes[i]->release();
+            outPipes[i] = nullptr;
+        }
+    }
+    numOut = 0;
+    if (bulkBuffer != nullptr) {
+        bulkBuffer->release();
+        bulkBuffer = nullptr;
+    }
+    if (bulkLock != nullptr) {
+        IOLockFree(bulkLock);
+        bulkLock = nullptr;
+    }
 
     if (buffer != nullptr) {
         IOFree(buffer, MAX_VENDOR_REQ_CMD_SIZE);
@@ -43,9 +60,13 @@ void RtlUsbIo::detach()
         return;
 
     // Attend la fin d'une éventuelle requête en cours.
+    if (bulkLock != nullptr)
+        IOLockLock(bulkLock);
     IOLockLock(lock);
     interface = nullptr;
     IOLockUnlock(lock);
+    if (bulkLock != nullptr)
+        IOLockUnlock(bulkLock);
 }
 
 // Adresse sur 24 bits : wValue = bits 0-15, wIndex = bits 16-23 (hal_usb.c).
@@ -127,4 +148,98 @@ IOReturn RtlUsbIo::write32(uint32_t addr, uint32_t val)
 IOReturn RtlUsbIo::writeMem(uint32_t addr, const void *data, uint16_t len)
 {
     return vendorRequest(false, addr, const_cast<void *>(data), len);
+}
+
+IOReturn RtlUsbIo::readRaw(uint32_t addr, void *data, uint16_t len)
+{
+    return vendorRequest(true, addr, data, len);
+}
+
+// --- Bulk OUT ------------------------------------------------------------------
+
+uint8_t RtlUsbIo::openBulkOut()
+{
+    IOLockLock(bulkLock);
+    IOLockLock(lock);
+    IOUSBHostInterface *iface = interface;
+    if (iface != nullptr)
+        iface->retain();
+    IOLockUnlock(lock);
+
+    if (iface == nullptr || numOut != 0) {
+        if (iface != nullptr)
+            iface->release();
+        uint8_t n = numOut;
+        IOLockUnlock(bulkLock);
+        return n;
+    }
+
+    const StandardUSB::ConfigurationDescriptor *config = iface->getConfigurationDescriptor();
+    const StandardUSB::InterfaceDescriptor *idesc = iface->getInterfaceDescriptor();
+    const StandardUSB::EndpointDescriptor *ep = nullptr;
+
+    while (config != nullptr && idesc != nullptr && numOut < RTL_MAX_BULKOUT &&
+           (ep = StandardUSB::getNextEndpointDescriptor(config, idesc, ep)) != nullptr) {
+        bool isOut = (ep->bEndpointAddress & 0x80) == 0;
+        bool isBulk = (ep->bmAttributes & 0x03) == 2;
+        if (!isOut || !isBulk)
+            continue;
+
+        IOUSBHostPipe *pipe = iface->copyPipe(ep->bEndpointAddress);
+        if (pipe == nullptr)
+            break;
+        outPipes[numOut] = pipe;
+        outAddr[numOut] = ep->bEndpointAddress;
+        outMaxPacket[numOut] = USBToHost16(ep->wMaxPacketSize) & 0x7ff;
+        numOut++;
+    }
+
+    if (numOut != 0 && bulkBuffer == nullptr)
+        bulkBuffer = iface->createIOBuffer(kIODirectionOut, RTL_BULKOUT_BUF_SIZE);
+
+    iface->release();
+    uint8_t n = bulkBuffer != nullptr ? numOut : 0;
+    IOLockUnlock(bulkLock);
+    return n;
+}
+
+uint8_t RtlUsbIo::bulkOutAddress(uint8_t bulkId) const
+{
+    return bulkId < numOut ? outAddr[bulkId] : 0;
+}
+
+IOReturn RtlUsbIo::bulkWrite(uint8_t bulkId, const void *data, uint32_t len)
+{
+    if (len == 0 || len > RTL_BULKOUT_BUF_SIZE)
+        return kIOReturnBadArgument;
+
+    IOLockLock(bulkLock);
+
+    // interface est remis à zéro par detach() (sous bulkLock).
+    if (interface == nullptr || bulkBuffer == nullptr || bulkId >= numOut) {
+        IOLockUnlock(bulkLock);
+        return interface == nullptr ? kIOReturnNoDevice : kIOReturnBadArgument;
+    }
+
+    IOUSBHostPipe *pipe = outPipes[bulkId];
+    memcpy(bulkBuffer->getBytesNoCopy(), data, len);
+    bulkBuffer->setLength(len);
+
+    uint32_t transferred = 0;
+    IOReturn ret = pipe->io(bulkBuffer, len, transferred, RTL_BULKOUT_TIMEOUT_MS);
+    if (ret == kIOReturnSuccess && transferred != len)
+        ret = kIOReturnUnderrun;
+
+    if (ret == kIOReturnSuccess && outMaxPacket[bulkId] != 0 &&
+        (len % outMaxPacket[bulkId]) == 0) {
+        bulkBuffer->setLength(0);
+        uint32_t zlp = 0;
+        ret = pipe->io(bulkBuffer, static_cast<uint32_t>(0), zlp, RTL_BULKOUT_TIMEOUT_MS);
+    }
+
+    if (ret != kIOReturnSuccess)
+        pipe->clearStall(true);
+
+    IOLockUnlock(bulkLock);
+    return ret;
 }
