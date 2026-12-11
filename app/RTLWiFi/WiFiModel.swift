@@ -2,8 +2,8 @@
 //  WiFiModel.swift — RTL Wi-Fi
 //  RTL8852AU-macOS
 //
-//  État partagé par l'icône de la barre de menus et la fenêtre de réglages :
-//  lecture du kext toutes les 2 s, connexion automatique, actions.
+//  State shared by the menu-bar icon and the settings window:
+//  reads the kext every 2 s, auto-connect, actions.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -23,7 +23,7 @@ final class WiFiModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private var timer: Timer?
 
-    // Connexion demandée par l'utilisateur, pas encore aboutie
+    // Connection requested by the user, not done yet
     private var pendingPassword: String?
     private var pendingRemember = false
     private var pendingSawProgress = false
@@ -33,11 +33,11 @@ final class WiFiModel: ObservableObject {
     private var nextAutoTry = Date.distantPast
     private var autoBackoff: TimeInterval = 15
     private var ejecting = false
-    private var userDisconnected = false     // « Se déconnecter » : jusqu'au prochain choix
+    private var userDisconnected = false     // "Disconnect": until the next choice
 
-    // MARK: Réglages
+    // MARK: Settings
 
-    /// Interrupteur « Wi-Fi » : éteint = déconnecté et pas de reconnexion.
+    /// "Wi-Fi" switch: off = disconnected and no reconnection.
     var wifiEnabled: Bool {
         get { defaults.object(forKey: "wifiEnabled") as? Bool ?? true }
         set {
@@ -89,7 +89,7 @@ final class WiFiModel: ObservableObject {
         }
     }
 
-    // MARK: Vues dérivées
+    // MARK: Derived views
 
     var connectedNetwork: Network? {
         guard status.link == .connected else { return nil }
@@ -209,7 +209,7 @@ final class WiFiModel: ObservableObject {
               status.link == .idle || status.link == .failed || status.link == .disconnected,
               Date() >= nextAutoTry else { return }
 
-        // Le dernier réseau d'abord, sinon le réseau connu au meilleur signal
+        // Last network first, otherwise the known network with the best signal
         let candidates = ([lastSSID].compactMap { $0 } + knownNetworksInRange.map(\.ssid))
             .filter { knownSSIDs.contains($0) }
         guard let ssid = candidates.first else { return }
@@ -223,7 +223,7 @@ final class WiFiModel: ObservableObject {
             pendingRemember = false
             pendingSawProgress = false
             pendingSince = Date()
-            // Échec d'une reconnexion automatique : pas de fenêtre
+            // Automatic reconnection failed: no window
             silentPending = true
         }
     }
@@ -280,7 +280,7 @@ final class WiFiModel: ObservableObject {
 
     func disconnect() {
         clearPending()
-        userDisconnected = true     // sinon la reconnexion automatique repartirait
+        userDisconnected = true     // otherwise auto-reconnect would start again
         Kext.disconnect()
         refresh()
     }

@@ -2,13 +2,13 @@
 //  main.swift — RTL Wi-Fi
 //  RTL8852AU-macOS
 //
-//  App pour le kext RTL8852AU (TP-Link Archer TX20U Plus) : icône dans la
-//  barre de menus et fenêtre « Wi-Fi » dans le style des Réglages Système.
+//  App for the RTL8852AU kext (TP-Link Archer TX20U Plus): menu-bar icon
+//  and a "Wi-Fi" window in the style of System Settings.
 //
-//  Le mot de passe ne quitte jamais cette app : elle calcule la clé WPA2
-//  (PMK = PBKDF2-SHA1(mot de passe, SSID, 4096, 32)) et n'envoie que cette
-//  clé au kext. Elle éjecte aussi le « CD d'installation » que la clé
-//  présente au démarrage (USB 0bda:1a2b).
+//  The password never leaves this app: it derives the WPA2 key
+//  (PMK = PBKDF2-SHA1(password, SSID, 4096, 32)) and sends only that key
+//  to the kext. It also ejects the "installer CD" the adapter shows at
+//  power-on (USB 0bda:1a2b).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.start()
         updateIcon()
 
-        // Ouverte à la main : on montre la fenêtre. À l'ouverture de session : discret.
+        // Opened by hand: show the window. At login: stay quiet.
         if !launchedAtLogin() {
             SettingsWindowController.shared.show()
         }
@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             && event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
-    // MARK: Icône
+    // MARK: Icon
 
     private func updateIcon() {
         let name: String
@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 }
 
-/// En-tête du menu : « Wi-Fi » + interrupteur, comme le menu Wi-Fi de macOS.
+/// Menu header: "Wi-Fi" + switch, like the macOS Wi-Fi menu.
 final class MenuHeaderView: NSView {
     private let model: WiFiModel
     private let toggle = NSSwitch()
@@ -170,7 +170,7 @@ final class MenuHeaderView: NSView {
         sub.textColor = .secondaryLabelColor
         sub.lineBreakMode = .byTruncatingTail
 
-        // Interrupteur de taille normale, bleu une fois activé (comme AirDrop)
+        // Regular-size switch, blue when on (like AirDrop)
         toggle.state = model.wifiEnabled ? .on : .off
         toggle.controlSize = .regular
         toggle.target = self

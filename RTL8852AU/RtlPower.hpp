@@ -2,8 +2,8 @@
 //  RtlPower.hpp
 //  RTL8852AU-macOS
 //
-//  Mise sous tension de la partie MAC de la RTL8852A en USB.
-//  Port de mac_pwr_switch() (phl/hal_g6/mac/mac_ax/pwr.c) et de la table
+//  Power-on of the RTL8852A MAC over USB.
+//  Port of mac_pwr_switch() (phl/hal_g6/mac/mac_ax/pwr.c) and of the table
 //  mac_pwron_nic_8852a (mac_ax/mac_8852a/pwr_seq_8852a.c).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
@@ -26,28 +26,28 @@ enum {
     CAV = 0, CBV, CCV, CDV, CEV,
 };
 
-// Codes d'erreur repris de mac/errors.h pour ceux qu'on renvoie.
+// Error codes from mac/errors.h, for those we return.
 enum {
     MACSUCCESS = 0,
     MACNOITEM  = 11,
     MACPOLLTO  = 12,
     MACPWRSTAT = 34,
     MACALRDYON = 47,
-    MACIOERR   = 0x1000, // propre à ce port : échec d'une requête USB
+    MACIOERR   = 0x1000, // specific to this port: a USB request failed
 };
 
 struct RtlPowerResult {
-    uint32_t status;        // MACSUCCESS ou code d'erreur ci-dessus
-    uint8_t  stateBefore;   // R_AX_IC_PWR_STATE.WLMAC_PWR_STE avant
-    uint8_t  stateAfter;    // ... et après
+    uint32_t status;        // MACSUCCESS or an error code above
+    uint8_t  stateBefore;   // R_AX_IC_PWR_STATE.WLMAC_PWR_STE before
+    uint8_t  stateAfter;    // ... and after
     uint8_t  usbMode;       // 2 = USB 2.0, 3 = USB 3.0, 1 = USB 1.1
-    uint16_t failedAddr;    // registre en cause si poll timeout
-    bool     cycled;        // déjà allumée : extinction puis rallumage
-    uint32_t offStatus;     // résultat de l'extinction si cycled
-    uint8_t  stateBetween;  // état entre l'extinction et le rallumage
+    uint16_t failedAddr;    // register involved on poll timeout
+    bool     cycled;        // already on: power off then on again
+    uint32_t offStatus;     // power-off result if cycled
+    uint8_t  stateBetween;  // state between power-off and power-on
 };
 
-// cv : cut version lue dans R_AX_SYS_CFG1 (bits 12-15), ramenée à CBV au minimum.
+// cv: cut version read from R_AX_SYS_CFG1 (bits 12-15), at least CBV.
 RtlPowerResult rtlMacPowerOn(RtlUsbIo &io, uint8_t cv);
 
 uint8_t rtlMacPowerState(RtlUsbIo &io, IOReturn *ioRet = nullptr);

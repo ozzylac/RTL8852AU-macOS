@@ -2,7 +2,7 @@
 //  Prompts.swift — RTL Wi-Fi
 //  RTL8852AU-macOS
 //
-//  Fenêtres d'alerte natives (mot de passe, échec, erreur).
+//  Native alert windows (password, failure, error).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -10,7 +10,7 @@
 import AppKit
 
 enum Prompts {
-    /// Demande le mot de passe ; nil si annulé. Le booléen : « Mémoriser ».
+    /// Asks for the password; nil if cancelled. The Bool: "Remember".
     static func password(ssid: String, retry: Bool) -> (String, Bool)? {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
@@ -42,7 +42,7 @@ enum Prompts {
         return (pw, remember.state == .on)
     }
 
-    /// Échec d'une connexion demandée : true si l'utilisateur veut ressaisir.
+    /// A requested connection failed: true if the user wants to retype.
     static func failure(ssid: String, reason: String) -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()

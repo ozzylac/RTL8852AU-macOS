@@ -16,14 +16,14 @@
 
 #include "../RtlUsbIo.hpp"
 
-// --- Mémoire -------------------------------------------------------------------
+// --- Memory --------------------------------------------------------------------
 
-// Le code Realtek passe une taille à free() que Linux ignore (kfree). Sous
-// macOS, IOFree() avec une mauvaise taille peut faire paniquer le noyau : on
-// garde la vraie taille dans un en-tête devant le bloc.
+// The Realtek code passes a size to free() that Linux ignores (kfree). On
+// macOS, IOFree() with a wrong size can panic the kernel: keep the real
+// size in a header in front of the block.
 struct AllocHeader {
     uint64_t magic;
-    uint64_t size;   // taille totale allouée, en-tête compris
+    uint64_t size;   // total allocated size, header included
 };
 static const uint64_t kAllocMagic = 0x52544c3838353241ULL; // "RTL8852A"
 
@@ -46,8 +46,8 @@ void rtw_macos_free(void *buf, uint32_t size)
         return;
     AllocHeader *hdr = static_cast<AllocHeader *>(buf) - 1;
     if (hdr->magic != kAllocMagic) {
-        // Pas un bloc à nous : on préfère une fuite à une panique.
-        rtw_macos_log("free: bloc %p inconnu (taille %u), ignoré", buf, size);
+        // Not one of our blocks: a leak is better than a panic.
+        rtw_macos_log("free: unknown block %p (size %u), ignored", buf, size);
         return;
     }
     hdr->magic = 0;
@@ -99,9 +99,9 @@ void rtw_macos_mutex_unlock(void *m)
         IOLockUnlock(static_cast<IOLock *>(m));
 }
 
-// Les « spinlocks » Realtek deviennent des IOLock : sous macOS, allouer ou
-// dormir en tenant un vrai spinlock fait paniquer le noyau, et la PHL le fait
-// parfois (le noyau Linux le tolère en GFP_ATOMIC).
+// Realtek "spinlocks" become IOLocks: on macOS, allocating or sleeping
+// while holding a real spinlock panics the kernel, and the PHL sometimes
+// does it (Linux tolerates it with GFP_ATOMIC).
 void *rtw_macos_spinlock_alloc(void)
 {
     return IOLockAlloc();
@@ -126,12 +126,12 @@ void rtw_macos_spinlock_unlock(void *l)
 }
 
 // --- Messages ------------------------------------------------------------------
-// Les messages du kext n'apparaissent pas dans `log show` : on garde les
-// derniers dans un tampon circulaire que le driver publie dans ioreg.
+// Kext messages don't show up in `log show`: keep the latest ones in a
+// ring buffer that the driver publishes in ioreg.
 
 static char logRing[RTW_LOG_LINES][RTW_LOG_LINE_LEN];
-static uint32_t logNext;    // prochaine case à écrire
-static uint32_t logCount;   // nombre total de messages reçus
+static uint32_t logNext;    // next slot to write
+static uint32_t logCount;   // total number of messages received
 static IOSimpleLock *logLock;
 
 void rtw_macos_log_init(void)
@@ -155,7 +155,7 @@ void rtw_macos_vlog(const char *fmt, va_list ap)
     char line[RTW_LOG_LINE_LEN];
     vsnprintf(line, sizeof(line), fmt, ap);
 
-    // Le code Realtek termine souvent ses messages par \n.
+    // The Realtek code often ends its messages with \n.
     size_t len = strlen(line);
     while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
         line[--len] = '\0';
@@ -188,7 +188,7 @@ uint32_t rtw_macos_log_copy(char (*out)[RTW_LOG_LINE_LEN], uint32_t max)
     uint32_t n = logCount < RTW_LOG_LINES ? logCount : RTW_LOG_LINES;
     if (n > max)
         n = max;
-    // Du plus ancien au plus récent.
+    // Oldest to newest.
     uint32_t first = (logNext + RTW_LOG_LINES - n) % RTW_LOG_LINES;
     for (uint32_t i = 0; i < n; i++)
         memcpy(out[i], logRing[(first + i) % RTW_LOG_LINES], RTW_LOG_LINE_LEN);
@@ -251,7 +251,7 @@ void rtw_macos_reg_w32(void *h, uint32_t addr, uint32_t val)
 }
 
 // --- USB -----------------------------------------------------------------------
-// h est le drv_priv donné au code Realtek : notre RtlUsbIo.
+// h is the drv_priv given to the Realtek code: our RtlUsbIo.
 
 uint32_t rtw_macos_usbctrl_vendorreq(void *h, uint8_t request, uint16_t value,
                                      uint16_t index, void *pdata, uint16_t len,
@@ -260,22 +260,22 @@ uint32_t rtw_macos_usbctrl_vendorreq(void *h, uint8_t request, uint16_t value,
     RtlUsbIo *io = static_cast<RtlUsbIo *>(h);
     uint32_t addr = (static_cast<uint32_t>(index) << 16) | value;
 
-    // usbctrl_vendorreq() : requesttype 0x01 = lecture, sinon écriture.
-    // Toutes les requêtes du code Realtek utilisent bRequest 0x05.
+    // usbctrl_vendorreq(): requesttype 0x01 = read, otherwise write.
+    // All Realtek requests use bRequest 0x05.
     if (io == nullptr || request != REALTEK_USB_VENQT_CMD_REQ)
         return 0;
 
     IOReturn ret = (requesttype == 0x01) ? io->readRaw(addr, pdata, len)
                                          : io->writeMem(addr, pdata, len);
-    // Comme rtw_usb_control_msg() : nombre d'octets transférés.
+    // Like rtw_usb_control_msg(): number of bytes transferred.
     return ret == kIOReturnSuccess ? len : 0;
 }
 
-// --- Envoi : synchrone, puis recyclage différé du tampon --------------------
-// Sous Linux, la fin d'URB appelle rtw_phl_recycle_tx_buf() puis
-// rtw_phl_tx_req_notify() (usb_write_port_complete). Ici l'envoi est
-// synchrone ; on rend le tampon depuis une tâche différée pour ne pas
-// rentrer dans la PHL pendant qu'elle est dans phl_trx_*.
+// --- Send: synchronous, then deferred buffer recycling ----------------------
+// On Linux, URB completion calls rtw_phl_recycle_tx_buf() then
+// rtw_phl_tx_req_notify() (usb_write_port_complete). Here the send is
+// synchronous; the buffer is returned from deferred work so we don't
+// re-enter the PHL while it is inside phl_trx_*.
 
 extern "C" {
 int rtw_phl_recycle_tx_buf(void *phl, uint8_t *tx_buf_ptr);
@@ -345,8 +345,8 @@ void rtw_macos_usb_set_phl(void *phl)
     g_phl = phl;
 }
 
-// Après rtw_phl_stop(), avant rtw_phl_trx_free() : plus de lecture en cours,
-// et les tampons TX déjà envoyés sont rendus pendant que la PHL existe encore.
+// After rtw_phl_stop(), before rtw_phl_trx_free(): no read in progress,
+// and already-sent TX buffers are returned while the PHL still exists.
 void rtw_macos_usb_quiesce(void)
 {
     if (g_io != nullptr)
@@ -354,7 +354,7 @@ void rtw_macos_usb_quiesce(void)
     if (g_txWork != nullptr) {
         void *w = g_txWork;
         g_txWork = nullptr;
-        rtw_macos_work_free(w);   // attend la fin de la tâche
+        rtw_macos_work_free(w);   // waits for the task to finish
     }
     if (g_txLock != nullptr)
         txRecycleWork(nullptr);
@@ -383,9 +383,9 @@ int rtw_macos_usb_tx(void *h, uint8_t *tx_buf_ptr, uint8_t bulk_id, uint32_t len
     IOReturn ret = io->bulkWrite(bulk_id, pkt_data_buf, len);
     if (ret != kIOReturnSuccess) {
         rtw_macos_tx_errors++;
-        rtw_macos_log("bulk OUT %u (ep 0x%02x), %u octets : erreur 0x%x",
+        rtw_macos_log("bulk OUT %u (ep 0x%02x), %u bytes: error 0x%x",
                       bulk_id, io->bulkOutAddress(bulk_id), len, ret);
-        return 1;   // RTW_PHL_STATUS_FAILURE : la PHL reprend le tampon
+        return 1;   // RTW_PHL_STATUS_FAILURE: the PHL takes the buffer back
     }
     rtw_macos_tx_count++;
 
@@ -399,7 +399,7 @@ int rtw_macos_usb_tx(void *h, uint8_t *tx_buf_ptr, uint8_t bulk_id, uint32_t len
         }
         IOLockUnlock(g_txLock);
         if (full)
-            rtw_macos_log("file de recyclage TX pleine");
+            rtw_macos_log("TX recycle queue full");
         void *w = g_txWork;
         if (w != nullptr)
             rtw_macos_work_schedule(w);

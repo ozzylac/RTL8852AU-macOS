@@ -2,10 +2,10 @@
 //  RTL8852AU.cpp
 //  RTL8852AU-macOS
 //
-//  Étape 1 : s'attacher à l'interface 0 de la clé et publier ses
-//  descripteurs USB dans le registre IOKit.
-//  Étape 2 : lire les registres d'identification de la puce (lecture seule).
-//  Étape 3 : allumer la puce et charger le firmware avec le code MAC de
+//  Step 1: attach to interface 0 of the adapter and publish its
+//  USB descriptors in the IOKit registry.
+//  Step 2: read the chip identification registers (read-only).
+//  Step 3: power on the chip and load the firmware with the MAC code of
 //  Realtek (realtek/phl/hal_g6/mac), via osdep/rtw_mac_glue.c.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
@@ -31,7 +31,7 @@
 #include <IOKit/network/IONetworkData.h>
 #include <sys/kpi_mbuf.h>
 
-// IOLog n'est plus conservé dans le journal unifié : on passe par os_log.
+// IOLog is no longer kept in the unified log: use os_log.
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "RTL8852AU: " fmt, ##__VA_ARGS__)
 
 static void setNumber(OSDictionary *dict, const char *key, unsigned long long value, unsigned bits)
@@ -64,7 +64,7 @@ bool RTL8852AU::start(IOService *provider)
 
     interface = OSDynamicCast(IOUSBHostInterface, provider);
     if (interface == nullptr) {
-        LOG("le provider n'est pas une IOUSBHostInterface");
+        LOG("provider is not an IOUSBHostInterface");
         return false;
     }
 
@@ -77,7 +77,7 @@ bool RTL8852AU::start(IOService *provider)
     rtw_macos_log_init();
 
     if (!io.init(interface)) {
-        LOG("impossible d'initialiser la couche USB");
+        LOG("could not initialize the USB layer");
         interface->close(this);
         interface = nullptr;
         return false;
@@ -85,9 +85,8 @@ bool RTL8852AU::start(IOService *provider)
 
     logDescriptors();
 
-    // La mise sous tension fait des centaines de requêtes USB et des attentes :
-    // on la lance à part pour que start() rende la main tout de suite et ne
-    // puisse jamais retarder le démarrage de macOS.
+    // Power-on makes hundreds of USB requests and waits: run it separately
+    // so that start() returns right away and can never delay macOS boot.
     reqLock = IOLockAlloc();
     connectCall = rtw_macos_call_alloc(connectThread, this);
     statusCall = rtw_macos_call_alloc(statusThread, this);
@@ -96,7 +95,7 @@ bool RTL8852AU::start(IOService *provider)
     if (probeChip()) {
         powerCall = rtw_macos_call_alloc(powerOnThread, this);
         if (powerCall != nullptr) {
-            retain(); // relâché à la fin de powerOnThread
+            retain(); // released at the end of powerOnThread
             thread_call_enter(powerCall);
         }
     }
@@ -116,17 +115,17 @@ void RTL8852AU::stop(IOService *provider)
 {
     LOG("stop");
 
-    // didTerminate a déjà coupé les requêtes USB : le thread se termine vite.
+    // didTerminate already cut USB requests: the thread ends quickly.
     stopping = true;
     if (powerCall != nullptr) {
-        // true : l'appel n'avait pas commencé, son retain() n'a pas été relâché.
+        // true: the call had not started, its retain() was not released.
         if (thread_call_cancel_wait(powerCall))
             release();
         thread_call_free(powerCall);
         powerCall = nullptr;
     }
 
-    // Plus de trames vers macOS, puis on retire l'interface réseau.
+    // No more frames to macOS, then remove the network interface.
     core.rx_eth_fn = nullptr;
     core.key_fn = nullptr;
     netEnabled = false;
@@ -136,8 +135,8 @@ void RTL8852AU::stop(IOService *provider)
         netif = nullptr;
     }
 
-    // Connexion en cours : on l'interrompt, puis on attend la fin des tâches.
-    // statusWork se reprogramme tant que stopping est faux : deux passes.
+    // Connection in progress: abort it, then wait for the tasks to finish.
+    // statusWork re-arms itself while stopping is false: two passes.
     rtw_macos_core_abort_connect(&core);
     for (int pass = 0; pass < 2; pass++) {
         if (connectCall != nullptr)
@@ -190,9 +189,9 @@ void RTL8852AU::free()
     IOEthernetController::free();
 }
 
-// L'interface doit être fermée ici : tant qu'on la garde ouverte, IOKit ne
-// peut pas la terminer (clé débranchée, ré-énumérée au boot, extinction), et
-// stop() n'est jamais appelé. Sinon : "busy timeout" et démarrage bloqué ~4 min.
+// The interface must be closed here: while it stays open, IOKit cannot
+// terminate it (unplugged, re-enumerated at boot, shutdown) and stop() is
+// never called. Otherwise: "busy timeout" and boot stuck for ~4 min.
 bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *defer)
 {
     LOG("didTerminate");
@@ -208,7 +207,7 @@ bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *de
     return IOEthernetController::didTerminate(provider, options, defer);
 }
 
-// Registres lus par mac_ax.c avant la mise sous tension (phl/hal_g6/mac/mac_reg.h).
+// Registers read by mac_ax.c before power-on (phl/hal_g6/mac/mac_reg.h).
 #define R_AX_SYS_CFG1       0x00F0
 #define B_AX_CHIP_VER_SH    12
 #define B_AX_CHIP_VER_MSK   0xf
@@ -223,13 +222,13 @@ bool RTL8852AU::probeChip()
     IOReturn ret = io.read8(R_AX_SYS_CHIPINFO, &chipId);
     setProperty("RTL IO Status", static_cast<unsigned long long>(ret), 32);
     if (ret != kIOReturnSuccess) {
-        LOG("lecture de R_AX_SYS_CHIPINFO impossible : 0x%x", ret);
+        LOG("could not read R_AX_SYS_CHIPINFO: 0x%x", ret);
         return false;
     }
 
     ret = io.read32(R_AX_SYS_CFG1, &cfg1);
     if (ret != kIOReturnSuccess) {
-        LOG("lecture de R_AX_SYS_CFG1 impossible : 0x%x", ret);
+        LOG("could not read R_AX_SYS_CFG1: 0x%x", ret);
         return false;
     }
 
@@ -247,8 +246,8 @@ bool RTL8852AU::probeChip()
     return chipId == CHIP_ID_HW_DEF_8852A;
 }
 
-// Étape 4 : comme rtw_hw_init() + rtw_hw_start() du pilote Linux, la PHL
-// Realtek fait tout (efuse, MAC, firmware, BB, RF), puis un scan passif.
+// Step 4: like rtw_hw_init() + rtw_hw_start() in the Linux driver, the
+// Realtek PHL does everything (efuse, MAC, firmware, BB, RF), then a passive scan.
 void RTL8852AU::powerOn()
 {
     uint8_t numOut = io.openBulkOut();
@@ -264,7 +263,7 @@ void RTL8852AU::powerOn()
     uint16_t bulkSize = usbSpeed >= 3 ? 1024 : 512;
     uint32_t status = rtw_macos_core_start(&core, &io, usbSpeed, bulkSize,
                                            numIn, numOut);
-    LOG("core start : étape %u, status %u", core.step, status);
+    LOG("core start: step %u, status %u", core.step, status);
     publishCore();
     publishLog();
     if (status != 0 || stopping)
@@ -272,13 +271,13 @@ void RTL8852AU::powerOn()
     coreReady = true;
     scheduleStatus();
     if (!attachEthernet())
-        LOG("interface Ethernet non créée");
+        LOG("Ethernet interface not created");
 
     status = rtw_macos_core_scan(&core);
-    LOG("scan demandé : %u", status);
+    LOG("scan requested: %u", status);
     setProperty("RTL Scan Request", status, 32);
 
-    // Mesuré : ~0,8 s par canal, soit ~30 s pour 38 canaux. Marge : 2 min.
+    // Measured: ~0.8 s per channel, ~30 s for 38 channels. Margin: 2 min.
     uint64_t t0 = 0, t1 = 0;
     clock_get_uptime(&t0);
     for (int i = 0; i < 1200 && !stopping; i++) {
@@ -300,20 +299,20 @@ void RTL8852AU::powerOn()
     publishLog();
 }
 
-// --- Étape 5 : connexion ---------------------------------------------------------
+// --- Step 5: connection ----------------------------------------------------------
 
 static const char *linkStateName(uint32_t st)
 {
     switch (st) {
         case RTW_MACOS_LINK_IDLE:         return "inactif";
         case RTW_MACOS_LINK_SEARCH:       return "recherche";
-        case RTW_MACOS_LINK_PREPARE:      return "préparation";
+        case RTW_MACOS_LINK_PREPARE:      return "preparing";
         case RTW_MACOS_LINK_AUTH:         return "authentification";
         case RTW_MACOS_LINK_ASSOC:        return "association";
-        case RTW_MACOS_LINK_HANDSHAKE:    return "échange de clés";
-        case RTW_MACOS_LINK_CONNECTED:    return "connecté";
-        case RTW_MACOS_LINK_FAILED:       return "échec";
-        case RTW_MACOS_LINK_DISCONNECTED: return "déconnecté par la box";
+        case RTW_MACOS_LINK_HANDSHAKE:    return "key exchange";
+        case RTW_MACOS_LINK_CONNECTED:    return "connected";
+        case RTW_MACOS_LINK_FAILED:       return "failed";
+        case RTW_MACOS_LINK_DISCONNECTED: return "disconnected by the AP";
         default:                          return "?";
     }
 }
@@ -322,19 +321,19 @@ static const char *linkErrorName(uint32_t err)
 {
     switch (err) {
         case RTW_MACOS_LERR_NONE:           return "aucune";
-        case RTW_MACOS_LERR_NOT_FOUND:      return "réseau introuvable";
-        case RTW_MACOS_LERR_UNSUPPORTED:    return "sécurité non prise en charge (WPA2-PSK/CCMP seulement)";
+        case RTW_MACOS_LERR_NOT_FOUND:      return "network not found";
+        case RTW_MACOS_LERR_UNSUPPORTED:    return "unsupported security (WPA2-PSK/CCMP only)";
         case RTW_MACOS_LERR_PHL:            return "erreur interne Realtek";
-        case RTW_MACOS_LERR_TX:             return "envoi impossible";
-        case RTW_MACOS_LERR_AUTH_TIMEOUT:   return "pas de réponse à l'authentification";
-        case RTW_MACOS_LERR_AUTH_REFUSED:   return "authentification refusée";
-        case RTW_MACOS_LERR_ASSOC_TIMEOUT:  return "pas de réponse à l'association";
-        case RTW_MACOS_LERR_ASSOC_REFUSED:  return "association refusée";
-        case RTW_MACOS_LERR_EAPOL_TIMEOUT:  return "échange de clés : la box ne répond pas";
-        case RTW_MACOS_LERR_BAD_MIC:        return "mot de passe incorrect";
-        case RTW_MACOS_LERR_BAD_KEYDATA:    return "clé de groupe illisible";
-        case RTW_MACOS_LERR_KEY_INSTALL:    return "installation des clés impossible";
-        case RTW_MACOS_LERR_DEAUTH:         return "déconnecté par la box";
+        case RTW_MACOS_LERR_TX:             return "could not send";
+        case RTW_MACOS_LERR_AUTH_TIMEOUT:   return "no authentication response";
+        case RTW_MACOS_LERR_AUTH_REFUSED:   return "authentication refused";
+        case RTW_MACOS_LERR_ASSOC_TIMEOUT:  return "no association response";
+        case RTW_MACOS_LERR_ASSOC_REFUSED:  return "association refused";
+        case RTW_MACOS_LERR_EAPOL_TIMEOUT:  return "key exchange: no answer from the AP";
+        case RTW_MACOS_LERR_BAD_MIC:        return "wrong password";
+        case RTW_MACOS_LERR_BAD_KEYDATA:    return "unreadable group key";
+        case RTW_MACOS_LERR_KEY_INSTALL:    return "could not install the keys";
+        case RTW_MACOS_LERR_DEAUTH:         return "disconnected by the AP";
         case RTW_MACOS_LERR_ABORTED:        return "interrompu";
         default:                            return "?";
     }
@@ -346,8 +345,8 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     if (dict == nullptr)
         return kIOReturnBadArgument;
 
-    // Rejoindre un réseau change la configuration réseau du Mac : root ou
-    // membre du groupe admin (gid 80), comme pour les réglages Wi-Fi de macOS.
+    // Joining a network changes the Mac's network setup: root or a member
+    // of the admin group (gid 80), as for the macOS Wi-Fi settings.
     kauth_cred_t cred = kauth_cred_get();
     int isAdmin = 0;
     if (!kauth_cred_issuser(cred) &&
@@ -357,7 +356,7 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
         return kIOReturnNotReady;
 
     if (dict->getObject("RTL Scan") != nullptr) {
-        // Un scan change de canal : impossible pendant une connexion.
+        // A scan switches channels: not possible while connected.
         if (!coreReady)
             return kIOReturnNotReady;
         uint32_t ls = core.link_state;
@@ -398,7 +397,7 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     memcpy(reqPmk, pmk->getBytesNoCopy(), 32);
     IOLockUnlock(reqLock);
 
-    // Une connexion déjà en cours s'arrête ; la nouvelle suit.
+    // A connection already in progress stops; the new one follows.
     rtw_macos_core_abort_connect(&core);
     thread_call_enter(connectCall);
     return kIOReturnSuccess;
@@ -431,9 +430,9 @@ void RTL8852AU::connectWork()
     if (disconnect) {
         rtw_macos_core_disconnect(&core);
     } else if (ssidLen != 0) {
-        LOG("connexion à « %s »", ssid);
+        LOG("connecting to \"%s\"", ssid);
         uint32_t st = rtw_macos_core_connect(&core, ssid, ssidLen, pmk);
-        LOG("connexion : résultat %u, état %u, erreur %u", st,
+        LOG("connect: result %u, state %u, error %u", st,
             core.link_state, core.link_error);
     }
     bzero(pmk, sizeof(pmk));
@@ -456,7 +455,7 @@ void RTL8852AU::scheduleStatus()
     thread_call_enter_delayed(statusCall, deadline);
 }
 
-// Toutes les 2 s : liaison perdue ? et mise à jour des propriétés.
+// Every 2 s: link lost? and property update.
 void RTL8852AU::statusWork()
 {
     if (stopping)
@@ -504,7 +503,7 @@ void RTL8852AU::publishLink()
     }
 }
 
-// --- Étape 6 : interface Ethernet ------------------------------------------------
+// --- Step 6: Ethernet interface ---------------------------------------------------
 
 static const uint32_t kLinkSpeed = 54 * 1000 * 1000;   // 802.11a/g, 20 MHz
 
@@ -521,7 +520,7 @@ IOWorkLoop *RTL8852AU::getWorkLoop() const
 
 IOOutputQueue *RTL8852AU::createOutputQueue()
 {
-    // Un envoi à la fois : le core numérote les trames dans l'ordre.
+    // One send at a time: the core numbers frames in order.
     return IOBasicOutputQueue::withTarget(this, 256);
 }
 
@@ -561,7 +560,7 @@ bool RTL8852AU::attachEthernet()
         return false;
     }
     netif = OSDynamicCast(IOEthernetInterface, ifn);
-    LOG("interface Ethernet créée");
+    LOG("Ethernet interface created");
     return netif != nullptr;
 }
 
@@ -589,7 +588,7 @@ IOReturn RTL8852AU::enable(IONetworkInterface *ifn)
         q->start();
     }
     netEnabled = true;
-    linkUp = !(core.link_state == RTW_MACOS_LINK_CONNECTED);   // force la mise à jour
+    linkUp = !(core.link_state == RTW_MACOS_LINK_CONNECTED);   // forces the update
     updateLinkStatus();
     return kIOReturnSuccess;
 }
@@ -634,8 +633,8 @@ void RTL8852AU::rxEthCallback(void *ctx, const uint8_t *da, const uint8_t *sa,
     static_cast<RTL8852AU *>(ctx)->inputFrame(da, sa, typePayload, len);
 }
 
-// Appelé par la réception du core (hors workloop) : on remet la trame
-// Ethernet reconstituée à la pile réseau.
+// Called by the core receive path (outside the workloop): hand the
+// rebuilt Ethernet frame to the network stack.
 void RTL8852AU::inputFrame(const uint8_t *da, const uint8_t *sa,
                            const uint8_t *typePayload, uint32_t len)
 {
@@ -682,7 +681,7 @@ IOReturn RTL8852AU::getHardwareAddress(IOEthernetAddress *addr)
     return kIOReturnSuccess;
 }
 
-// La puce reçoit déjà diffusion et multidiffusion de la box.
+// The chip already receives broadcast and multicast from the AP.
 IOReturn RTL8852AU::setPromiscuousMode(bool active) { return kIOReturnSuccess; }
 IOReturn RTL8852AU::setMulticastMode(bool active) { return kIOReturnSuccess; }
 IOReturn RTL8852AU::setMulticastList(IOEthernetAddress *addrs, UInt32 count) { return kIOReturnSuccess; }
@@ -733,7 +732,7 @@ void RTL8852AU::publishCore()
     }
 }
 
-// « SSID | BSSID | canal | dBm »
+// "SSID | BSSID | channel | dBm"
 void RTL8852AU::publishNetworks()
 {
     rtw_macos_bss *list = static_cast<rtw_macos_bss *>(
@@ -742,7 +741,7 @@ void RTL8852AU::publishNetworks()
         return;
 
     uint32_t n = rtw_macos_core_copy_bss(&core, list, RTW_MACOS_MAX_BSS);
-    // Liste structurée pour l'app de la barre de menus
+    // Structured list for the menu-bar app
     OSArray *dicts = OSArray::withCapacity(n > 0 ? n : 1);
     for (uint32_t i = 0; dicts != nullptr && i < n; i++) {
         const rtw_macos_bss &b = list[i];
@@ -781,7 +780,7 @@ void RTL8852AU::publishNetworks()
             char line[96];
             snprintf(line, sizeof(line),
                      "%s | %02x:%02x:%02x:%02x:%02x:%02x | ch %u | %d dBm",
-                     b.ssid_len ? b.ssid : "(caché)",
+                     b.ssid_len ? b.ssid : "(hidden)",
                      b.bssid[0], b.bssid[1], b.bssid[2],
                      b.bssid[3], b.bssid[4], b.bssid[5],
                      b.channel, b.rssi_dbm);
@@ -798,7 +797,7 @@ void RTL8852AU::publishNetworks()
     IOFree(list, sizeof(rtw_macos_bss) * RTW_MACOS_MAX_BSS);
 }
 
-// Derniers messages du code Realtek, lisibles avec :
+// Latest messages from the Realtek code, readable with:
 //   ioreg -r -c RTL8852AU -l -w0 | grep "RTL Log"
 void RTL8852AU::publishLog()
 {
@@ -828,7 +827,7 @@ void RTL8852AU::logDescriptors()
 {
     IOUSBHostDevice *device = interface->getDevice();
     if (device != nullptr) {
-        // kUSBHostConnectionSpeed* : mêmes valeurs que enum rtw_usb_speed.
+        // kUSBHostConnectionSpeed*: same values as enum rtw_usb_speed.
         usbSpeed = static_cast<uint8_t>(device->getSpeed());
         setProperty("RTL USB Speed", usbSpeed, 8);
         const StandardUSB::DeviceDescriptor *dd = device->getDeviceDescriptor();
@@ -842,7 +841,7 @@ void RTL8852AU::logDescriptors()
     const StandardUSB::ConfigurationDescriptor *config = interface->getConfigurationDescriptor();
     const StandardUSB::InterfaceDescriptor *iface = interface->getInterfaceDescriptor();
     if (config == nullptr || iface == nullptr) {
-        LOG("descripteurs de configuration/interface indisponibles");
+        LOG("configuration/interface descriptors unavailable");
         return;
     }
 
@@ -851,7 +850,7 @@ void RTL8852AU::logDescriptors()
         iface->bInterfaceClass, iface->bInterfaceSubClass, iface->bInterfaceProtocol,
         iface->bNumEndpoints);
 
-    // Copie dans le registre IOKit, lisible sans sudo avec :
+    // Copy in the IOKit registry, readable without sudo with:
     //   ioreg -r -c RTL8852AU -l
     OSArray *endpoints = OSArray::withCapacity(iface->bNumEndpoints);
 

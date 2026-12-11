@@ -15,7 +15,7 @@
 #ifndef _PLTFM_OPS_MACOS_H_
 #define _PLTFM_OPS_MACOS_H_
 
-/* RTL8852AU-macOS : implémentations dans RTL8852AU/osdep/osdep_macos.cpp */
+/* RTL8852AU-macOS: implementations in RTL8852AU/osdep/osdep_macos.cpp */
 #include "phl_types.h"
 #include <osdep_macos.h>
 
@@ -538,7 +538,7 @@ static inline int os_usb_tx(void *h, u8 *tx_buf_ptr,
 	return rtw_macos_usb_tx(h, tx_buf_ptr, bulk_id, len, pkt_data_buf);
 }
 
-/* Comme pltfm_ops_linux.h : jetons de transfert gérés par osdep_macos.cpp */
+/* Like pltfm_ops_linux.h: transfer tokens managed by osdep_macos.cpp */
 static __inline u8 os_out_token_alloc(void *drv_priv)
 {
 	return 0; /* RTW_PHL_STATUS_SUCCESS */
@@ -566,8 +566,8 @@ static __inline void os_in_token_free(void *drv_priv)
 {
 }
 
-/* rtw_usb_read_port() : lecture asynchrone ; à la fin, osdep_macos.cpp
- * appelle rtw_phl_post_in_complete(). 0 = RTW_PHL_STATUS_SUCCESS. */
+/* rtw_usb_read_port(): asynchronous read; on completion, osdep_macos.cpp
+ * calls rtw_phl_post_in_complete(). 0 = RTW_PHL_STATUS_SUCCESS. */
 static __inline u8 os_send_usb_in_token(void *drv_priv, void *rxobj, u8 *inbuf,
 					u32 inbuf_len, u8 pipe_idx, u8 minLen)
 {

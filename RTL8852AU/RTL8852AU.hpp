@@ -2,7 +2,7 @@
 //  RTL8852AU.hpp
 //  RTL8852AU-macOS
 //
-//  Pilote macOS pour les clés USB Realtek RTL8832AU / RTL8852AU
+//  macOS driver for Realtek RTL8832AU / RTL8852AU USB adapters
 //  (TP-Link Archer TX20U Plus, 2357:013f).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
@@ -23,8 +23,8 @@
 #include "RtlUsbIo.hpp"
 #include "osdep/rtw_core_macos.h"
 
-// Étape 6 : le pilote est un contrôleur Ethernet pour macOS ; les trames
-// Ethernet sont converties en trames Wi-Fi (et inversement) par le core.
+// Step 6: the driver is an Ethernet controller for macOS; Ethernet frames
+// are converted to Wi-Fi frames (and back) by the core.
 class RTL8852AU : public IOEthernetController {
     OSDeclareDefaultStructors(RTL8852AU)
 
@@ -49,8 +49,8 @@ public:
     const OSString *newVendorString() const override;
     const OSString *newModelString() const override;
     bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
-    // Commandes de rtlctl (root seulement) : « RTL Connect » {SSID, PMK},
-    // « RTL Disconnect ».
+    // Commands from rtlctl and the app (root or admin): "RTL Connect" {SSID, PMK},
+    // "RTL Disconnect", "RTL Scan".
     IOReturn setProperties(OSObject *properties) override;
 
 private:
@@ -84,7 +84,7 @@ private:
     uint8_t usbSpeed {2};
     rtw_macos_core core {};
 
-    // Étape 5 : demande de connexion (copiée sous reqLock)
+    // Step 5: connection request (copied under reqLock)
     thread_call_t connectCall {nullptr};
     thread_call_t statusCall {nullptr};
     IOLock *reqLock {nullptr};
@@ -94,7 +94,7 @@ private:
     bool reqDisconnect {false};
     volatile bool coreReady {false};
 
-    // Étape 6 : interface réseau
+    // Step 6: network interface
     IOWorkLoop *workLoop {nullptr};
     IOEthernetInterface *netif {nullptr};
     IONetworkMedium *medium {nullptr};

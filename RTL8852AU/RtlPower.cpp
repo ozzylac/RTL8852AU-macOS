@@ -48,7 +48,7 @@
 #define MAC_AX_NOTIFY_TP_MAJOR                    0x81
 #define MAC_AX_NOTIFY_PWR_MAJOR                   0x80
 
-// gpio_8852a.c : PINMUX_GPIO10_SW_IO10_PINEN_8852A, seule entrée SW_IO du GPIO10
+// gpio_8852a.c: PINMUX_GPIO10_SW_IO10_PINEN_8852A, the only SW_IO entry of GPIO10
 #define GPIO10_SW_IO_OFFSET                       0x02D5
 #define GPIO10_SW_IO_MSK                          0x0F
 #define GPIO10_SW_IO_VAL                          0x0F
@@ -102,7 +102,7 @@ struct mac_pwr_cfg {
     uint8_t val;
 };
 
-// --- pwr_seq_8852a.c : mac_pwron_nic_8852a, recopiée telle quelle -------------
+// --- pwr_seq_8852a.c: mac_pwron_nic_8852a, copied as is ----------------------
 
 static const struct mac_pwr_cfg mac_pwron_nic_8852a[] = {
     {0x00C6, PWR_CBV_MSK, PWR_INTF_MSK_PCIE, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(6), BIT(6)},
@@ -132,7 +132,7 @@ static const struct mac_pwr_cfg mac_pwron_nic_8852a[] = {
     {0xFFFF, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, 0, PWR_CMD_END, 0, 0},
 };
 
-// --- pwr_seq_8852a.c : mac_pwroff_nic_8852a, recopiée telle quelle ------------
+// --- pwr_seq_8852a.c: mac_pwroff_nic_8852a, copied as is ---------------------
 
 static const struct mac_pwr_cfg mac_pwroff_nic_8852a[] = {
     {0x02F0, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, 0xFF, 0},
@@ -156,7 +156,7 @@ static const struct mac_pwr_cfg mac_pwroff_nic_8852a[] = {
 
 // -----------------------------------------------------------------------------
 
-// PLTFM_DELAY_US : on dort au lieu de boucler dès qu'on atteint la milliseconde.
+// PLTFM_DELAY_US: sleep instead of spinning once we reach a millisecond.
 static void delayUs(uint32_t us)
 {
     if (us >= 1000)
@@ -165,8 +165,8 @@ static void delayUs(uint32_t us)
         IODelay(us);
 }
 
-// Les macros MAC_REG_R/W du pilote ignorent les erreurs ; ici la première
-// erreur USB est gardée et fait échouer la séquence.
+// The driver's MAC_REG_R/W macros ignore errors; here the first USB
+// error is kept and fails the sequence.
 struct Regs {
     RtlUsbIo &io;
     IOReturn err {kIOReturnSuccess};
@@ -337,7 +337,7 @@ static uint32_t subPwrSeqStart(Regs &regs, uint8_t cvMsk, uint8_t intfMsk,
     return MACSUCCESS;
 }
 
-// pwr.c : mac_pwr_switch(), avec usb_pwr_switch_8852a() qui ne fait rien.
+// pwr.c: mac_pwr_switch(), with usb_pwr_switch_8852a() doing nothing.
 static uint32_t macPwrSwitch(Regs &regs, uint8_t cvMsk, uint8_t intfMsk, bool on,
                              uint16_t *failedAddr)
 {
@@ -387,14 +387,14 @@ static uint32_t macPwrSwitch(Regs &regs, uint8_t cvMsk, uint8_t intfMsk, bool on
     return ret;
 }
 
-// init.c : mac_sys_init() -> pwr_switch(1), et si la puce est déjà allumée,
-// pwr_switch(0) puis pwr_switch(1).
+// init.c: mac_sys_init() -> pwr_switch(1), and if the chip is already on,
+// pwr_switch(0) then pwr_switch(1).
 RtlPowerResult rtlMacPowerOn(RtlUsbIo &io, uint8_t cv)
 {
     Regs regs {io};
     RtlPowerResult result {};
 
-    // mac_ax.c : la 8852A ne descend jamais sous CBV.
+    // mac_ax.c: the 8852A never goes below CBV.
     if (cv < CBV)
         cv = CBV;
 

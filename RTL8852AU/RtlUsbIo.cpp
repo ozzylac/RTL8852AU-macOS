@@ -80,7 +80,7 @@ void RtlUsbIo::detach()
     if (lock == nullptr)
         return;
 
-    // Attend la fin d'une éventuelle requête en cours.
+    // Wait for any request in progress to finish.
     if (bulkLock != nullptr)
         IOLockLock(bulkLock);
     IOLockLock(lock);
@@ -90,7 +90,7 @@ void RtlUsbIo::detach()
         IOLockUnlock(bulkLock);
 }
 
-// Adresse sur 24 bits : wValue = bits 0-15, wIndex = bits 16-23 (hal_usb.c).
+// 24-bit address: wValue = bits 0-15, wIndex = bits 16-23 (hal_usb.c).
 IOReturn RtlUsbIo::vendorRequest(bool read, uint32_t addr, void *data, uint16_t len)
 {
     if (len == 0 || len > MAX_VENDOR_REQ_CMD_SIZE)
@@ -236,7 +236,7 @@ IOReturn RtlUsbIo::bulkWrite(uint8_t bulkId, const void *data, uint32_t len)
 
     IOLockLock(bulkLock);
 
-    // interface est remis à zéro par detach() (sous bulkLock).
+    // interface is cleared by detach() (under bulkLock).
     if (interface == nullptr || bulkBuffer == nullptr || bulkId >= numOut) {
         IOLockUnlock(bulkLock);
         return interface == nullptr ? kIOReturnNoDevice : kIOReturnBadArgument;
@@ -286,7 +286,7 @@ uint8_t RtlUsbIo::openBulkIn()
         const StandardUSB::InterfaceDescriptor *idesc = iface->getInterfaceDescriptor();
         const StandardUSB::EndpointDescriptor *ep = nullptr;
 
-        // Même ordre que RtInPipe[] : d'abord les bulk IN.
+        // Same order as RtInPipe[]: bulk IN first.
         while (config != nullptr && idesc != nullptr && numIn < RTL_MAX_BULKIN &&
                (ep = StandardUSB::getNextEndpointDescriptor(config, idesc, ep)) != nullptr) {
             bool isIn = (ep->bEndpointAddress & 0x80) != 0;
@@ -435,7 +435,7 @@ void RtlUsbIo::cancelIn()
 
 void RtlUsbIo::cancelOut()
 {
-    // Les écritures sont synchrones : attendre la fin de celle en cours suffit.
+    // Writes are synchronous: waiting for the current one is enough.
     if (bulkLock == nullptr)
         return;
     IOLockLock(bulkLock);

@@ -2,7 +2,7 @@
 //  SettingsView.swift — RTL Wi-Fi
 //  RTL8852AU-macOS
 //
-//  Fenêtre « Wi-Fi » dans le style des Réglages Système (formulaire groupé).
+//  "Wi-Fi" window in the style of System Settings (grouped form).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -10,7 +10,7 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Fenêtre
+// MARK: - Window
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     static let shared = SettingsWindowController()
@@ -31,7 +31,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
-        // Comme une vraie app tant que la fenêtre est ouverte (Dock, Cmd-Tab)
+        // Behaves like a regular app while the window is open (Dock, Cmd-Tab)
         NSApp.setActivationPolicy(.regular)
         if window?.isVisible != true { window?.center() }
         showWindow(nil)
@@ -45,7 +45,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-// MARK: - Éléments communs
+// MARK: - Shared elements
 
 struct WiFiBadge: View {
     var body: some View {
@@ -60,7 +60,7 @@ struct WiFiBadge: View {
 struct SignalIcon: View {
     let rssi: Int
     var body: some View {
-        // -90 dBm (vide) à -50 dBm (plein)
+        // -90 dBm (empty) to -50 dBm (full)
         let level = max(0.05, min(1, Double(rssi + 90) / 40))
         Image(systemName: "wifi", variableValue: level)
             .foregroundColor(.secondary)
@@ -92,7 +92,7 @@ struct SettingsView: View {
         }
     }
 
-    // Interrupteur, état, réseau actuel
+    // Switch, state, current network
     private var mainSection: some View {
         Section {
             HStack(alignment: .center, spacing: 10) {
@@ -143,7 +143,7 @@ struct SettingsView: View {
         }
     }
 
-    // Réseaux mémorisés
+    // Remembered networks
     @ViewBuilder private var knownSection: some View {
         let known = model.knownSSIDs.filter { $0 != model.status.linkSSID || model.status.link != .connected }
         if !known.isEmpty {
@@ -156,7 +156,7 @@ struct SettingsView: View {
         }
     }
 
-    // Réseaux à portée
+    // Networks in range
     private var otherSection: some View {
         Section {
             if model.otherNetworks.isEmpty {
@@ -221,7 +221,7 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Ligne de réseau
+// MARK: - Network row
 
 struct NetworkRow: View {
     @EnvironmentObject var model: WiFiModel
@@ -285,7 +285,7 @@ struct NetworkRow: View {
     }
 }
 
-// MARK: - Détails du réseau connecté
+// MARK: - Connected network details
 
 struct DetailsView: View {
     @EnvironmentObject var model: WiFiModel

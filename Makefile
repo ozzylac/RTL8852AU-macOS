@@ -1,5 +1,5 @@
 # RTL8852AU-macOS
-# Compile le kext avec la toolchain d'Xcode et MacKernelSDK.
+# Builds the kext with the Xcode toolchain and MacKernelSDK.
 #
 #   make            -> build/RTL8852AU.kext
 #   make clean
@@ -29,7 +29,7 @@ CXXFLAGS := $(COMMON) -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -nostd
 LDFLAGS  := $(ARCH) -nostdlib -Xlinker -kext -Xlinker -export_dynamic \
             -L$(SDK_DIR)/Library/x86_64 -lkmod -lcc_kext
 
-# --- Code Realtek (realtek/phl), réglages repris du Makefile Linux ------------
+# --- Realtek code (realtek/phl), settings taken from the Linux Makefile ------
 
 RTL      := realtek/phl
 MAC      := $(RTL)/hal_g6/mac
@@ -42,12 +42,12 @@ RTL_CFLAGS := $(COMMON) -std=gnu11 \
             -Wno-pointer-sign -Wno-sign-conversion -Wno-unused-variable \
             -Wno-unused-function -Wno-unused-but-set-variable
 
-# Liste des fichiers Realtek (générée depuis phl/phl.mk)
+# Realtek source list (generated from phl/phl.mk)
 include realtek/sources.mk
 
 RTL_OBJS := $(patsubst %.c,$(BUILD)/rtl/%.o,$(RTL_SRCS))
 
-# Fichiers C macOS compilés avec les réglages Realtek
+# macOS C files built with the Realtek settings
 OSDEP_C  := rtw_core_macos.c rtw_mlme_macos.c rtw_wpa_crypto.c
 RTL_OBJS += $(patsubst %.c,$(BUILD)/rtl/osdep/%.o,$(OSDEP_C))
 RTL_HDRS := $(shell find $(RTL) -name '*.h') $(wildcard $(SRC_DIR)/osdep/*.h)
@@ -95,14 +95,14 @@ $(BUNDLE): $(OBJS) $(RTL_OBJS) $(SRC_DIR)/Info.plist
 clean:
 	rm -rf $(BUILD)
 
-# Outil en ligne de commande (espace utilisateur)
+# Command-line tool (user space)
 $(BUILD)/rtlctl: tools/rtlctl.c
 	@mkdir -p $(BUILD)
 	xcrun clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 -framework IOKit -framework CoreFoundation $< -o $@
 
 rtlctl: $(BUILD)/rtlctl
 
-# App de barre de menus (espace utilisateur)
+# Menu-bar app (user space)
 APP := $(BUILD)/RTL Wi-Fi.app
 
 app: $(BUILD)/RTLWiFi.stamp

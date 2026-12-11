@@ -2,8 +2,8 @@
 //  rtw_macos_types.h
 //  RTL8852AU-macOS
 //
-//  Types de base attendus par le code Realtek (phl), pour le noyau macOS.
-//  Injecté en tête de chaque fichier Realtek par le Makefile (-include).
+//  Basic types expected by the Realtek code (phl), for the macOS kernel.
+//  Injected at the top of each Realtek file by the Makefile (-include).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -31,7 +31,7 @@ typedef int64_t  s64;
 
 #include "rtw_basic_types.h"
 
-/* Macro de log du cœur Linux, utilisée telle quelle dans fwdl.c */
+/* Linux core log macro, used as is in fwdl.c */
 #include "osdep_macos.h"
 #define RTW_INFO(fmt, ...) rtw_macos_log(fmt, ##__VA_ARGS__)
 

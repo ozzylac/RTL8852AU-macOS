@@ -12,8 +12,6 @@ is handled by the kext and controlled from the **RTL Wi-Fi** app.
 
 License: GPL-2.0, like the original Realtek driver.
 
-*Version française : [README.fr.md](README.fr.md)*
-
 ---
 
 ## Status

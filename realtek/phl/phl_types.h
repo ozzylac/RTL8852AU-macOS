@@ -36,7 +36,7 @@ enum lock_type {
 	#define NULL	((void *)0)
 	#endif
 
-	/* macOS : bool vient déjà de <stdbool.h>, comme sous Linux */
+	/* macOS: bool already comes from <stdbool.h>, as on Linux */
 	#if !defined(__cplusplus) && !defined(bool)
 	typedef unsigned char bool;
 	#endif
@@ -133,8 +133,8 @@ enum lock_type {
 	#endif
 
 #elif defined(PHL_PLATFORM_MACOS)
-	/* u8..s64 viennent de rtw_macos_types.h (RTL8852AU/osdep). Les objets
-	 * système sont des pointeurs opaques gérés par osdep_macos.cpp. */
+	/* u8..s64 come from rtw_macos_types.h (RTL8852AU/osdep). System
+	 * objects are opaque pointers managed by osdep_macos.cpp. */
 	#define MAC_ALEN 6
 	#define _dma unsigned long
 

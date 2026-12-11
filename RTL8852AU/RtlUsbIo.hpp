@@ -2,8 +2,8 @@
 //  RtlUsbIo.hpp
 //  RTL8852AU-macOS
 //
-//  Accès aux registres de la puce par requêtes USB « vendor » sur
-//  l'endpoint de contrôle. Équivalent de phl/hal_g6/hal_usb.c et de
+//  Chip register access through USB "vendor" requests on the control
+//  endpoint. Equivalent of phl/hal_g6/hal_usb.c and of
 //  usbctrl_vendorreq() (os_dep/linux/usb_ops_linux.c).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
@@ -25,11 +25,11 @@
 // include/usb_ops_linux.h
 #define RTW_USB_CONTROL_MSG_TIMEOUT 500 /* ms */
 
-// include/hal_com.h / usb_ops.h : taille max d'une requête vendor
+// include/hal_com.h / usb_ops.h: max size of a vendor request
 #define MAX_VENDOR_REQ_CMD_SIZE     254
 
-// Endpoints bulk OUT, numérotés dans l'ordre des descripteurs comme
-// RtOutPipe[] (os_dep/linux/usb_intf.c) : c'est le « bulk id » de mac_ax.
+// Bulk OUT endpoints, numbered in descriptor order like RtOutPipe[]
+// (os_dep/linux/usb_intf.c): this is the mac_ax "bulk id".
 #define RTL_MAX_BULKOUT             8
 #define RTL_BULKOUT_BUF_SIZE        (32 * 1024)
 #define RTL_BULKOUT_TIMEOUT_MS      1000
@@ -39,7 +39,7 @@
 #define RTL_IN_SLOTS                16
 #define RTL_BULKIN_BUF_SIZE         (32 * 1024)
 
-// Appelé à la fin d'une lecture (contexte de la workloop USB).
+// Called when a read completes (USB workloop context).
 typedef void (*RtlRxDone)(void *ctx, void *rxobj, uint32_t len, bool ok);
 
 class RtlUsbIo {
@@ -47,7 +47,7 @@ public:
     bool init(IOUSBHostInterface *interface);
     void free();
 
-    // À appeler depuis didTerminate : les requêtes suivantes échouent proprement.
+    // Call from didTerminate: later requests fail cleanly.
     void detach();
 
     IOReturn read8(uint32_t addr, uint8_t *val);
@@ -60,19 +60,19 @@ public:
     IOReturn writeMem(uint32_t addr, const void *data, uint16_t len);
     IOReturn readRaw(uint32_t addr, void *data, uint16_t len);
 
-    // Ouvre les endpoints bulk OUT (après init). Renvoie leur nombre.
+    // Opens the bulk OUT endpoints (after init). Returns their count.
     uint8_t openBulkOut();
-    // Envoi synchrone sur le bulk OUT n° bulkId, suivi d'un paquet vide si
-    // la longueur est un multiple de la taille de paquet (URB_ZERO_PACKET).
+    // Synchronous send on bulk OUT bulkId, followed by a zero-length packet
+    // if the length is a multiple of the packet size (URB_ZERO_PACKET).
     IOReturn bulkWrite(uint8_t bulkId, const void *data, uint32_t len);
     uint8_t bulkOutAddress(uint8_t bulkId) const;
 
-    // Ouvre les endpoints bulk IN et prépare les tampons. Renvoie leur nombre.
+    // Opens the bulk IN endpoints and prepares buffers. Returns their count.
     uint8_t openBulkIn();
     void setRxDone(RtlRxDone fn, void *ctx);
-    // Lance une lecture : les données seront copiées dans inbuf.
+    // Starts a read: data will be copied into inbuf.
     IOReturn readAsync(uint8_t pipeIdx, void *rxobj, uint8_t *inbuf, uint32_t len);
-    // Annule les lectures en cours et attend leurs fins.
+    // Aborts reads in progress and waits for them to end.
     void cancelIn();
     void cancelOut();
     uint32_t rxCompleted() const { return rxDoneCount; }

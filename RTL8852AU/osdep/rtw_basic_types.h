@@ -2,8 +2,8 @@
 //  rtw_basic_types.h
 //  RTL8852AU-macOS
 //
-//  Macros de manipulation d'octets du « core » Linux, utilisées par la PHL.
-//  Recopiées de include/basic_types.h (lwfinger/rtl8852au@865ab0f).
+//  Byte manipulation macros from the Linux "core", used by the PHL.
+//  Copied from include/basic_types.h (lwfinger/rtl8852au@865ab0f).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //

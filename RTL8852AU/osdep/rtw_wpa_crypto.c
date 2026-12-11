@@ -2,8 +2,8 @@
 //  rtw_wpa_crypto.c
 //  RTL8852AU-macOS
 //
-//  Primitives WPA2-PSK (IEEE 802.11-2016, 12.7) au-dessus de la crypto du
-//  noyau (libkern/crypto) : HMAC-SHA1, PRF-SHA1, AES Key Unwrap (RFC 3394).
+//  WPA2-PSK primitives (IEEE 802.11-2016, 12.7) on top of the kernel
+//  crypto (libkern/crypto): HMAC-SHA1, PRF-SHA1, AES Key Unwrap (RFC 3394).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 #ifdef RTW_WPA_TEST
-/* Test hors noyau : SHA-1 de CommonCrypto */
+/* Out-of-kernel test: SHA-1 from CommonCrypto */
 #include <CommonCrypto/CommonDigest.h>
 typedef CC_SHA1_CTX SHA1_CTX;
 #define SHA1Init(c)		CC_SHA1_Init(c)
@@ -107,9 +107,9 @@ void rtw_wpa_prf_sha1(const uint8_t *key, size_t key_len, const char *label,
 	memset(hash, 0, sizeof(hash));
 }
 
-/* --- AES-128, déchiffrement d'un bloc (FIPS-197) ---------------------------------
- * Les fonctions AES du noyau ne sont exportées que par des KPI privées : on
- * a besoin de peu (déballage de la clé de groupe), une version simple suffit. */
+/* --- AES-128, single-block decryption (FIPS-197) ---------------------------------
+ * The kernel AES functions are only exported through private KPIs; little is
+ * needed here (group key unwrap), so a simple version is enough. */
 
 static const uint8_t aes_sbox[256] = {
 	0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
@@ -188,7 +188,7 @@ static void aes128_decrypt(const struct aes128_key *k, const uint8_t in[16],
 		s[i] = in[i] ^ k->rk[10][i];
 
 	for (r = 9; r >= 0; r--) {
-		/* InvShiftRows + InvSubBytes (état en colonnes : s[4c + ligne]) */
+		/* InvShiftRows + InvSubBytes (column-major state: s[4c + row]) */
 		for (c = 0; c < 4; c++)
 			for (i = 0; i < 4; i++)
 				t[4 * c + i] = k->inv_sbox[s[4 * ((c - i + 4) % 4) + i]];
@@ -222,7 +222,7 @@ void rtw_wpa_aes128_decrypt_block(const uint8_t key[16], const uint8_t in[16],
 	memset(&k, 0, sizeof(k));
 }
 
-/* RFC 3394 : in = (n + 1) blocs de 8 octets, out = n blocs. 0 si correct. */
+/* RFC 3394: in = (n + 1) 8-byte blocks, out = n blocks. 0 if valid. */
 int rtw_wpa_aes_unwrap(const uint8_t *kek, size_t n, const uint8_t *in,
 		       uint8_t *out)
 {

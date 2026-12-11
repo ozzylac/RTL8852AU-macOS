@@ -2,23 +2,23 @@
 //  rtw_mlme_macos.c
 //  RTL8852AU-macOS
 //
-//  Étape 5 : connexion à un réseau WPA2-PSK (CCMP).
+//  Step 5: connecting to a WPA2-PSK (CCMP) network.
 //
-//  Côté PHL, on suit le chemin « sans répartiteur » du pilote Linux
-//  (CONFIG_STA_CMD_DISPR absent) : rtw_hw_prepare_connect(),
+//  On the PHL side, this follows the Linux driver's "no dispatcher" path
+//  (CONFIG_STA_CMD_DISPR not set): rtw_hw_prepare_connect(),
 //  rtw_hw_connected(), rtw_hw_add_key(), rtw_hw_disconnect().
-//  Côté 802.11, on fait ce que font la MLME du core Linux et
-//  wpa_supplicant : authentification ouverte, association, échange
-//  de clés en 4 temps (IEEE 802.11-2016, 12.7.6), installation des clés.
+//  On the 802.11 side, it does what the Linux core MLME and
+//  wpa_supplicant do: open authentication, association, 4-way
+//  handshake (IEEE 802.11-2016, 12.7.6), key installation.
 //
-//  Limites actuelles : WPA2-PSK avec CCMP uniquement (pas de TKIP, pas de
-//  WPA3/SAE, pas de PMF obligatoire), 20 MHz, débits « legacy » (pas
-//  d'élément HT/VHT dans la demande d'association).
+//  Current limits: WPA2-PSK with CCMP only (no TKIP, no WPA3/SAE,
+//  no mandatory PMF), 20 MHz, legacy rates (no HT/VHT element in
+//  the association request).
 //
-//  Étape 6 : trafic de données. Ethernet -> 802.11 (en-tête vers le DS,
-//  en-tête CCMP écrit ici, la puce chiffre et ajoute le MIC) et
-//  802.11 -> Ethernet (la puce déchiffre, laisse en-tête CCMP et MIC).
-//  Renouvellement de la clé de groupe (échange en 2 temps).
+//  Step 6: data traffic. Ethernet -> 802.11 (to-DS header, CCMP header
+//  written here, the chip encrypts and appends the MIC) and
+//  802.11 -> Ethernet (the chip decrypts, leaves CCMP header and MIC).
+//  Group key renewal (2-way handshake).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -42,7 +42,7 @@ int random_buf(void *buf, size_t buflen);
 #define EAPOL_MSG1_MS       4000
 #define EAPOL_MSG3_MS       3000
 
-/* Étapes faites, à défaire dans link_teardown() */
+/* Steps done, to undo in link_teardown() */
 #define LF_PREPARED     0x01
 #define LF_STA_SWAPPED  0x02
 #define LF_CHANCTX      0x04
@@ -59,12 +59,12 @@ static const u8 llc_eapol[8] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8e 
 static const u8 llc_rfc1042[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
 static const u8 llc_bridge[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0xf8 };
 
-/* Façon d'envoyer une trame */
+/* How to send a frame */
 enum tx_kind {
-	TX_MGMT,	/* gestion, en clair, débit bas */
-	TX_PLAIN,	/* données en clair (EAPOL avant les clés), débit bas */
-	TX_SEC_LOW,	/* données chiffrées, débit bas (EAPOL, ARP, DHCP) */
-	TX_SEC,		/* données chiffrées */
+	TX_MGMT,	/* management, plaintext, low rate */
+	TX_PLAIN,	/* plaintext data (EAPOL before keys), low rate */
+	TX_SEC_LOW,	/* encrypted data, low rate (EAPOL, ARP, DHCP) */
+	TX_SEC,		/* encrypted data */
 };
 
 /* --- Outils ---------------------------------------------------------------------- */
@@ -82,10 +82,10 @@ static bool is_5g(struct rtw_macos_core *core)
 static void link_set_state(struct rtw_macos_core *core, u32 state)
 {
 	core->link_state = state;
-	rtw_macos_log("connexion : état %u", state);
+	rtw_macos_log("connect: state %u", state);
 }
 
-/* --- Boîtes aux lettres : RX (tasklet) -> thread de connexion -------------------- */
+/* --- Mailboxes: RX (tasklet) -> connect thread ---------------------------------- */
 
 static void mbox_put(struct rtw_macos_core *core, enum frame_kind kind,
 		     const u8 *data, u32 len)
@@ -133,7 +133,7 @@ static void mbox_clear(struct rtw_macos_core *core)
 	rtw_macos_mutex_unlock(core->bss_lock);
 }
 
-/* Attend une trame ; 0 si délai dépassé ou connexion interrompue. */
+/* Waits for a frame; 0 on timeout or aborted connection. */
 static u32 wait_frame(struct rtw_macos_core *core, enum frame_kind kind,
 		      u8 *out, u32 timeout_ms)
 {
@@ -156,7 +156,7 @@ static u32 wait_frame(struct rtw_macos_core *core, enum frame_kind kind,
 	}
 }
 
-/* Message EAPOL reçu une fois connecté : pour rtw_macos_core_service(). */
+/* EAPOL message received once connected: for rtw_macos_core_service(). */
 static void gkey_put(struct rtw_macos_core *core, const u8 *data, u32 len)
 {
 	if (core->bss_lock == NULL || len > RTW_MACOS_FRAME_MAX)
@@ -169,7 +169,7 @@ static void gkey_put(struct rtw_macos_core *core, const u8 *data, u32 len)
 		core->key_fn(core->cb_ctx);
 }
 
-/* --- Réception (appelé par core_rx_process) --------------------------------------- */
+/* --- Receive (called by core_rx_process) ------------------------------------------ */
 
 void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 {
@@ -178,7 +178,7 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 
 	if (len < 24 || st < RTW_MACOS_LINK_AUTH || st > RTW_MACOS_LINK_CONNECTED)
 		return;
-	/* Seulement ce qui vient de la box et nous est adressé (ou diffusé). */
+	/* Only what comes from the AP and is addressed to us (or broadcast). */
 	if (memcmp(frame + 10, core->link_bss.bssid, 6) != 0)
 		return;
 
@@ -190,19 +190,19 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 			return;
 		switch (subtype) {
 		case 11:	/* authentification */
-		case 1:		/* réponse d'association */
-		case 3:		/* réponse de réassociation */
+		case 1:		/* association response */
+		case 3:		/* reassociation response */
 			mbox_put(core, FRAME_MGMT, frame, len);
 			break;
-		case 12:	/* désauthentification */
-		case 10:	/* désassociation */
+		case 12:	/* deauthentication */
+		case 10:	/* disassociation */
 			if (len >= 26) {
 				core->link_status = get_le16(frame + 24);
 				core->link_error = RTW_MACOS_LERR_DEAUTH;
 				core->link_abort = 1;
-				rtw_macos_log("connexion : %s reçue, raison %u",
-					      subtype == 12 ? "désauthentification"
-					      : "désassociation", core->link_status);
+				rtw_macos_log("connect: %s received, reason %u",
+					      subtype == 12 ? "deauthentication"
+					      : "disassociation", core->link_status);
 				if (core->link_evt != NULL)
 					rtw_macos_event_set(core->link_evt);
 			}
@@ -225,13 +225,13 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 			if (frame[1] & 0x80)	/* HT Control */
 				hdr += 4;
 		}
-		if (subtype & 0x04)		/* trame sans données */
+		if (subtype & 0x04)		/* frame without data */
 			return;
 		core->link_rx_data++;
 
 		if (protected) {
-			/* La puce déchiffre mais laisse l'en-tête CCMP (8 octets)
-			 * devant et le MIC (8 octets) derrière. */
+			/* The chip decrypts but leaves the CCMP header (8 bytes)
+			 * in front and the MIC (8 bytes) at the end. */
 			const u8 *llc = frame + hdr + 8;
 			u32 n;
 
@@ -246,13 +246,13 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 			n = len - hdr - 8 - 8 - 6;	/* type + charge utile */
 
 			if (llc[6] == 0x88 && llc[7] == 0x8e) {
-				/* EAPOL chiffré : nouvelle clé de groupe */
+				/* encrypted EAPOL: new group key */
 				core->link_eapol_rx++;
 				gkey_put(core, llc + 8, n - 2);
 				return;
 			}
-			/* fromDS : A1 = destination, A3 = source. On ignore nos
-			 * propres diffusions renvoyées par la box. */
+			/* fromDS: A1 = destination, A3 = source. Ignore our own
+			 * broadcasts echoed back by the AP. */
 			if (memcmp(frame + 16, core->mac_addr, 6) == 0)
 				return;
 			if (core->rx_eth_fn != NULL) {
@@ -274,7 +274,7 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 	}
 }
 
-/* --- Émission ------------------------------------------------------------------- */
+/* --- Transmit ------------------------------------------------------------------- */
 
 struct link_txblk {
 	struct rtw_xmit_req req;
@@ -289,9 +289,9 @@ enum rtw_phl_status rtw_mlme_tx_recycle(struct rtw_xmit_req *txreq)
 	return RTW_PHL_STATUS_SUCCESS;
 }
 
-/* frame : en-tête 802.11 de 24 octets + corps ; le numéro de séquence (et,
- * pour une trame chiffrée, le PN de l'en-tête CCMP qui suit l'en-tête) est
- * écrit ici, sous tx_lock pour que la box les reçoive dans l'ordre. */
+/* frame: 24-byte 802.11 header + body; the sequence number (and, for an
+ * encrypted frame, the PN of the CCMP header following the header) is
+ * written here, under tx_lock so the AP receives them in order. */
 static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 		   enum tx_kind kind)
 {
@@ -319,7 +319,7 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	blk->pkt.vir_addr = blk->data;
 	blk->pkt.length = (u16)len;
 
-	/* fill_txreq_mdata() du core Linux */
+	/* fill_txreq_mdata() from the Linux core */
 	md = &blk->req.mdata;
 	md->type = kind == TX_MGMT ? RTW_PHL_PKT_TYPE_MGNT : RTW_PHL_PKT_TYPE_DATA;
 	md->macid = sta->macid;
@@ -337,9 +337,9 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	if (low)
 		md->f_rate = is_5g(core) ? RTW_DATA_RATE_OFDM6 : RTW_DATA_RATE_CCK1;
 	else
-		md->f_rate = RTW_DATA_RATE_OFDM54;	/* repli auto si besoin */
+		md->f_rate = RTW_DATA_RATE_OFDM54;	/* automatic fallback if needed */
 	md->dis_data_rate_fb = 0;
-	/* mc/bc se rapportent à A1 (la box) : toujours individuel ici. */
+	/* mc/bc refer to A1 (the AP): always unicast here. */
 	md->mc = 0;
 	md->bc = 0;
 	md->band = 0;
@@ -360,7 +360,7 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	put_le16(frame + 22, (u16)(seq << 4));
 	md->sw_seq = seq;
 	if (sec) {
-		/* En-tête CCMP : PN0 PN1 0 (ExtIV | keyid 0) PN2..PN5 */
+		/* CCMP header: PN0 PN1 0 (ExtIV | keyid 0) PN2..PN5 */
 		u64 pn = ++core->tx_pn;
 		u8 *iv = frame + 24;
 
@@ -401,8 +401,8 @@ static int send_auth(struct rtw_macos_core *core)
 	u8 f[30];
 	u32 n = mgmt_header(core, f, 0xb0);
 
-	put_le16(f + n, 0);	/* système ouvert */
-	put_le16(f + n + 2, 1);	/* séquence 1 */
+	put_le16(f + n, 0);	/* open system */
+	put_le16(f + n + 2, 1);	/* sequence 1 */
 	put_le16(f + n + 4, 0);
 	return link_tx(core, f, n + 6, TX_MGMT);
 }
@@ -425,7 +425,7 @@ static int send_assoc(struct rtw_macos_core *core)
 	u32 nrates = b->rates_len, n1;
 
 	put_le16(f + n, cap);
-	put_le16(f + n + 2, 10);			/* intervalle d'écoute */
+	put_le16(f + n + 2, 10);			/* listen interval */
 	n += 4;
 
 	f[n++] = 0;
@@ -460,12 +460,12 @@ static int send_eapol(struct rtw_macos_core *core, const u8 *eapol, u32 len)
 	if (len > 160)
 		return -1;
 	memset(f, 0, 24 + 8);
-	f[0] = 0x08;			/* données */
-	f[1] = 0x01;			/* vers le DS */
+	f[0] = 0x08;			/* data */
+	f[1] = 0x01;			/* to DS */
 	memcpy(f + 4, core->link_bss.bssid, 6);
 	memcpy(f + 10, core->mac_addr, 6);
 	memcpy(f + 16, core->link_bss.bssid, 6);
-	n = sec ? 24 + 8 : 24;		/* place de l'en-tête CCMP */
+	n = sec ? 24 + 8 : 24;		/* room for the CCMP header */
 	memcpy(f + n, llc_eapol, 8);
 	n += 8;
 	memcpy(f + n, eapol, len);
@@ -473,7 +473,7 @@ static int send_eapol(struct rtw_macos_core *core, const u8 *eapol, u32 len)
 	return link_tx(core, f, n, sec ? TX_SEC_LOW : TX_PLAIN);
 }
 
-/* --- Étape 6 : Ethernet -> 802.11 --------------------------------------------- */
+/* --- Step 6: Ethernet -> 802.11 ----------------------------------------------- */
 
 int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 {
@@ -489,13 +489,13 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 		return -1;
 	}
 	type = get_be16(eth + 12);
-	if (type < 0x0600) {		/* trame 802.3 avec longueur : pas géré */
+	if (type < 0x0600) {		/* 802.3 frame with length field: not handled */
 		core->data_tx_drop++;
 		return -1;
 	}
 	plen = len - 14;
 
-	/* En-tête 24 + CCMP 8 + LLC/SNAP 8 + charge utile */
+	/* Header 24 + CCMP 8 + LLC/SNAP 8 + payload */
 	f = rtw_macos_malloc(24 + 8 + 8 + plen);
 	if (f == NULL) {
 		core->data_tx_drop++;
@@ -503,8 +503,8 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 	}
 	memset(f, 0, 24 + 8);
 	f[0] = 0x08;
-	f[1] = 0x01;			/* vers le DS */
-	memcpy(f + 4, core->link_bss.bssid, 6);	/* A1 : la box */
+	f[1] = 0x01;			/* to DS */
+	memcpy(f + 4, core->link_bss.bssid, 6);	/* A1: the AP */
 	memcpy(f + 10, core->mac_addr, 6);	/* A2 : nous */
 	memcpy(f + 16, eth, 6);			/* A3 : destination */
 	n = 24 + 8;
@@ -514,7 +514,7 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 	memcpy(f + n, eth + 14, plen);
 	n += plen;
 
-	/* Comme Linux : EAPOL, ARP et DHCP au débit le plus robuste */
+	/* Like Linux: EAPOL, ARP and DHCP at the most robust rate */
 	if (type == 0x888e || type == 0x0806)
 		kind = TX_SEC_LOW;
 	else if (type == 0x0800 && plen >= 20 + 8 && eth[14 + 9] == 17) {
@@ -537,7 +537,7 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 	return 0;
 }
 
-/* --- Choix du réseau ------------------------------------------------------------ */
+/* --- Network selection ---------------------------------------------------------- */
 
 static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 {
@@ -554,8 +554,8 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 			continue;
 		if (b->rsn_len == 0 || b->rates_len == 0 || b->channel == 0)
 			continue;
-		/* Le 5 GHz est plus rapide et moins encombré : on le préfère tant
-		 * que son signal reste correct. */
+		/* 5 GHz is faster and less crowded: prefer it as long as its
+		 * signal stays decent. */
 		if (b->channel > 14 && rssi > -72)
 			rssi += 10;
 		if (rssi > best) {
@@ -568,7 +568,7 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 	return found;
 }
 
-/* La box doit proposer : groupe CCMP, CCMP par paire, AKM PSK, PMF non exigé. */
+/* The AP must offer: CCMP group, CCMP pairwise, PSK AKM, PMF not required. */
 static bool check_rsn(const u8 *ie, u32 ie_len)
 {
 	const u8 *p = ie + 2, *end = ie + ie_len;
@@ -624,14 +624,14 @@ static void build_rsn_ie(struct rtw_macos_core *core)
 		0x00, 0x0f, 0xac, 4,		/* groupe CCMP */
 		1, 0, 0x00, 0x0f, 0xac, 4,	/* paire CCMP */
 		1, 0, 0x00, 0x0f, 0xac, 2,	/* AKM PSK */
-		0, 0				/* capacités */
+		0, 0				/* capabilities */
 	};
 
 	memcpy(core->rsn_ie, ie, sizeof(ie));
 	core->rsn_ie_len = sizeof(ie);
 }
 
-/* --- PHL : préparation, connexion, clés, déconnexion -------------------------- */
+/* --- PHL: prepare, connect, keys, disconnect ---------------------------------- */
 
 static enum rtw_phl_status link_prepare(struct rtw_macos_core *core)
 {
@@ -648,7 +648,7 @@ static enum rtw_phl_status link_prepare(struct rtw_macos_core *core)
 		return st;
 	g_link_flags |= LF_PREPARED;
 
-	/* La station « self » est remplacée par celle de la box (macid 0). */
+	/* The "self" station is replaced by the AP's (macid 0). */
 	self = rtw_phl_get_stainfo_self(core->phl, role);
 	if (self != NULL) {
 		st = rtw_phl_cmd_alloc_stainfo(core->phl, &self, role->mac_addr,
@@ -716,7 +716,7 @@ static enum rtw_phl_status link_connected(struct rtw_macos_core *core)
 	return rtw_phl_connected(core->phl, WROLE(core), sta);
 }
 
-/* rtw_hw_add_key() : PTK (unicast, index 0) puis GTK (groupe). */
+/* rtw_hw_add_key(): PTK (unicast, index 0) then GTK (group). */
 static enum rtw_phl_status link_install_keys(struct rtw_macos_core *core)
 {
 	struct rtw_phl_stainfo_t *sta = APSTA(core);
@@ -751,7 +751,7 @@ static enum rtw_phl_status link_install_keys(struct rtw_macos_core *core)
 				   PHL_CMD_WAIT, CMD_TIMEOUT_MS);
 }
 
-/* rtw_hw_disconnect() / rtw_hw_connect_abort(), dans l'ordre inverse. */
+/* rtw_hw_disconnect() / rtw_hw_connect_abort(), in reverse order. */
 static void link_teardown(struct rtw_macos_core *core, bool say_goodbye)
 {
 	struct rtw_wifi_role_t *role = WROLE(core);
@@ -762,7 +762,7 @@ static void link_teardown(struct rtw_macos_core *core, bool say_goodbye)
 		return;
 
 	if (say_goodbye && (g_link_flags & LF_ASSOCIATED) && sta != NULL) {
-		send_deauth(core, 3);	/* le poste quitte le réseau */
+		send_deauth(core, 3);	/* station is leaving */
 		rtw_macos_sleep_ms(20);
 	}
 
@@ -805,9 +805,9 @@ static void link_teardown(struct rtw_macos_core *core, bool say_goodbye)
 	memset(core->gtk, 0, sizeof(core->gtk));
 }
 
-/* --- Échange de clés en 4 temps -------------------------------------------------- */
+/* --- 4-way handshake ----------------------------------------------------------- */
 
-/* Offsets dans une trame EAPOL-Key (à partir de l'octet de version EAPOL) */
+/* Offsets in an EAPOL-Key frame (from the EAPOL version byte) */
 #define EK_INFO     5
 #define EK_KEYLEN   7
 #define EK_REPLAY   9
@@ -867,7 +867,7 @@ static void derive_ptk(struct rtw_macos_core *core, const u8 *anonce,
 	memset(data, 0, sizeof(data));
 }
 
-/* Message 2 (et 4 si nonce == NULL) */
+/* Message 2 (and 4 if nonce == NULL) */
 static int send_msg24(struct rtw_macos_core *core, u8 version,
 		      const u8 *replay, const u8 *snonce, bool msg4)
 {
@@ -899,7 +899,7 @@ static int send_msg24(struct rtw_macos_core *core, u8 version,
 	return send_eapol(core, e, len);
 }
 
-/* Cherche la clé de groupe (KDE 00-0F-AC:1) dans les données déchiffrées. */
+/* Looks for the group key (KDE 00-0F-AC:1) in the decrypted data. */
 static bool parse_gtk(struct rtw_macos_core *core, const u8 *d, u32 len)
 {
 	u32 pos = 0;
@@ -954,7 +954,7 @@ static u32 do_handshake(struct rtw_macos_core *core)
 
 		if ((info & (KI_ACK | KI_PAIRWISE)) == (KI_ACK | KI_PAIRWISE) &&
 		    !(info & KI_MIC)) {
-			/* Message 1 (éventuellement répété) */
+			/* Message 1 (possibly repeated) */
 			version = info & KI_VERSION;
 			if (version != 2)
 				return RTW_MACOS_LERR_UNSUPPORTED;
@@ -998,7 +998,7 @@ static u32 do_handshake(struct rtw_macos_core *core)
 
 			memcpy(core->key_replay, replay, 8);
 
-			/* Message 4, puis installation des clés */
+			/* Message 4, then key installation */
 			if (send_msg24(core, (u8)(info & KI_VERSION), replay, NULL, true) != 0)
 				return RTW_MACOS_LERR_TX;
 			rtw_macos_sleep_ms(30);
@@ -1009,7 +1009,7 @@ static u32 do_handshake(struct rtw_macos_core *core)
 	}
 }
 
-/* --- Authentification et association ------------------------------------------ */
+/* --- Authentication and association -------------------------------------------- */
 
 static u32 do_auth(struct rtw_macos_core *core)
 {
@@ -1065,7 +1065,7 @@ static u32 link_fail(struct rtw_macos_core *core, u32 err)
 {
 	if (core->link_error == RTW_MACOS_LERR_NONE || err != RTW_MACOS_LERR_ABORTED)
 		core->link_error = err;
-	rtw_macos_log("connexion : échec à l'état %u, erreur %u, code %u",
+	rtw_macos_log("connect: failed in state %u, error %u, code %u",
 		      core->link_state, core->link_error, core->link_status);
 	link_teardown(core, true);
 	link_set_state(core, RTW_MACOS_LINK_FAILED);
@@ -1108,8 +1108,8 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	memcpy(core->pmk, pmk, 32);
 	mbox_clear(core);
 
-	/* 1. Trouver le réseau (scan si on ne l'a pas encore vu). Un scan en
-	 * cours change de canal sans arrêt : on attend qu'il finisse. */
+	/* 1. Find the network (scan if not seen yet). A running scan keeps
+	 * switching channels: wait for it to finish. */
 	link_set_state(core, RTW_MACOS_LINK_SEARCH);
 	for (i = 0; i < 900 && !core->link_abort; i++) {
 		if (core->scan_state != RTW_MACOS_SCAN_RUNNING &&
@@ -1141,7 +1141,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	}
 	build_rsn_ie(core);
 
-	/* 2. Station de la box et canal */
+	/* 2. AP station and channel */
 	link_set_state(core, RTW_MACOS_LINK_PREPARE);
 	st = link_prepare(core);
 	if (st != RTW_PHL_STATUS_SUCCESS) {
@@ -1168,7 +1168,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 		return link_fail(core, RTW_MACOS_LERR_PHL);
 	}
 
-	/* 5. Clés */
+	/* 5. Keys */
 	link_set_state(core, RTW_MACOS_LINK_HANDSHAKE);
 	err = do_handshake(core);
 	if (err != RTW_MACOS_LERR_NONE)
@@ -1179,7 +1179,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	return RTW_PHL_STATUS_SUCCESS;
 }
 
-/* --- Renouvellement de la clé de groupe (IEEE 802.11-2016, 12.7.7) ------------ */
+/* --- Group key renewal (IEEE 802.11-2016, 12.7.7) ------------------------------ */
 
 static enum rtw_phl_status install_gtk(struct rtw_macos_core *core)
 {
@@ -1215,19 +1215,19 @@ void rtw_macos_core_service(struct rtw_macos_core *core)
 	    !(g_link_flags & LF_KEYS) || !eapol_key_ok(e, len))
 		return;
 	info = get_be16(e + EK_INFO);
-	/* Message 1 de l'échange de groupe : ACK + MIC + Secure, pas Pairwise */
+	/* Group handshake message 1: ACK + MIC + Secure, not Pairwise */
 	if ((info & (KI_PAIRWISE | KI_ACK | KI_MIC)) != (KI_ACK | KI_MIC)) {
-		rtw_macos_log("eapol : message ignoré (info 0x%04x)", info);
+		rtw_macos_log("eapol: message ignored (info 0x%04x)", info);
 		return;
 	}
 	if (memcmp(e + EK_REPLAY, core->key_replay, 8) <= 0) {
-		rtw_macos_log("eapol : compteur rejoué, ignoré");
+		rtw_macos_log("eapol: replayed counter, ignored");
 		return;
 	}
 	memcpy(rx_mic, e + EK_MIC, 16);
 	eapol_mic(core->ptk, e, len, mic);
 	if (memcmp(rx_mic, mic, 16) != 0) {
-		rtw_macos_log("eapol : MIC faux, ignoré");
+		rtw_macos_log("eapol: bad MIC, ignored");
 		return;
 	}
 	dlen = get_be16(e + EK_DATALEN);
@@ -1236,13 +1236,13 @@ void rtw_macos_core_service(struct rtw_macos_core *core)
 	    rtw_wpa_aes_unwrap(core->ptk + 16, dlen / 8 - 1, e + EK_DATA, plain) != 0 ||
 	    !parse_gtk(core, plain, dlen - 8)) {
 		memset(plain, 0, sizeof(plain));
-		rtw_macos_log("eapol : clé de groupe illisible");
+		rtw_macos_log("eapol: unreadable group key");
 		return;
 	}
 	memset(plain, 0, sizeof(plain));
 	memcpy(core->key_replay, e + EK_REPLAY, 8);
 
-	/* Message 2 : même compteur, MIC, pas de données */
+	/* Message 2: same counter, MIC, no data */
 	memset(r, 0, sizeof(r));
 	r[0] = core->eapol_version ? core->eapol_version : 1;
 	r[1] = 3;
@@ -1253,13 +1253,13 @@ void rtw_macos_core_service(struct rtw_macos_core *core)
 	eapol_mic(core->ptk, r, EK_DATA, mic);
 	memcpy(r + EK_MIC, mic, 16);
 	if (send_eapol(core, r, EK_DATA) != 0)
-		rtw_macos_log("eapol : envoi du message 2 impossible");
+		rtw_macos_log("eapol: could not send message 2");
 
 	if (install_gtk(core) == RTW_PHL_STATUS_SUCCESS) {
 		core->gtk_rekeys++;
-		rtw_macos_log("clé de groupe renouvelée (index %u)", core->gtk_idx);
+		rtw_macos_log("group key renewed (index %u)", core->gtk_idx);
 	} else {
-		rtw_macos_log("clé de groupe : installation impossible");
+		rtw_macos_log("group key: could not install");
 	}
 }
 

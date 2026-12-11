@@ -2,15 +2,15 @@
 //  Backend.swift — RTL Wi-Fi
 //  RTL8852AU-macOS
 //
-//  Dialogue avec le kext RTL8852AU (registre IOKit), clé WPA2, trousseau,
-//  CD d'installation de la clé.
+//  Talks to the RTL8852AU kext (IOKit registry), WPA2 key, Keychain,
+//  the adapter's installer CD.
 //
-//  Le mot de passe ne quitte jamais cette app : elle calcule la clé WPA2
-//  (PMK = PBKDF2-SHA1(mot de passe, SSID, 4096, 32)) et n'envoie que cette
-//  clé au kext.
+//  The password never leaves this app: it derives the WPA2 key
+//  (PMK = PBKDF2-SHA1(password, SSID, 4096, 32)) and sends only that
+//  key to the kext.
 //
-//  Elle éjecte aussi le « CD d'installation » que la clé présente au
-//  démarrage (USB 0bda:1a2b) : tant qu'il est là, le Wi-Fi n'existe pas.
+//  It also ejects the "installer CD" the adapter shows at power-on
+//  (USB 0bda:1a2b): while it is there, the Wi-Fi device does not exist.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -20,8 +20,8 @@ import CommonCrypto
 import IOKit
 import Security
 
-/// Texte traduit (fichiers <langue>.lproj/Localizable.strings). La clé est
-/// le texte anglais ; les arguments suivent la syntaxe de String(format:).
+/// Localized text (<language>.lproj/Localizable.strings files). The key is
+/// the English text; arguments follow String(format:) syntax.
 func L(_ key: String, _ args: CVarArg...) -> String {
     let fmt = Bundle.main.localizedString(forKey: key, value: key, table: nil)
     return args.isEmpty ? fmt : String(format: fmt, locale: Locale.current, arguments: args)
@@ -49,7 +49,7 @@ enum LinkState: Int {
     }
 }
 
-/// Raison d'un échec (enum rtw_macos_link_error du kext).
+/// Failure reason (the kext's enum rtw_macos_link_error).
 func linkErrorText(_ code: Int) -> String {
     switch code {
     case 0: return ""
@@ -140,7 +140,7 @@ enum Kext {
         let scan = num("RTL Scan State") ?? 0
         st.scanning = scan == 1 || scan == 2
 
-        // Un réseau par nom, avec le meilleur signal
+        // One network per name, with the best signal
         var best: [String: Network] = [:]
         for item in d["RTL Network List"] as? [[String: Any]] ?? [] {
             guard let raw = item["SSID"] as? Data, !raw.isEmpty, raw.contains(where: { $0 != 0 }),
@@ -173,7 +173,7 @@ enum Kext {
     @discardableResult static func scan() -> kern_return_t { send(["RTL Scan": true]) }
 }
 
-// MARK: - Crypto et trousseau
+// MARK: - Crypto and Keychain
 
 func derivePMK(password: String, ssid: String) -> Data? {
     let pw = Array(password.utf8)
@@ -219,7 +219,7 @@ enum Keychain {
         delete(ssid)
         var q = base(ssid)
         q[kSecValueData as String] = Data(password.utf8)
-        q[kSecAttrLabel as String] = "Wi-Fi TX20U Plus : \(ssid)"
+        q[kSecAttrLabel as String] = "Wi-Fi TX20U Plus: \(ssid)"
         SecItemAdd(q as CFDictionary, nil)
     }
 
@@ -227,7 +227,7 @@ enum Keychain {
         SecItemDelete(base(ssid) as CFDictionary)
     }
 
-    /// Réseaux mémorisés (sans lire les mots de passe).
+    /// Remembered networks (without reading the passwords).
     static func savedSSIDs() -> [String] {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
@@ -240,10 +240,10 @@ enum Keychain {
     }
 }
 
-// MARK: - CD d'installation de la clé (mode « ZeroCD », USB 0bda:1a2b)
+// MARK: - Adapter installer CD ("ZeroCD" mode, USB 0bda:1a2b)
 
 enum ZeroCD {
-    /// Nom BSD (diskN) du CD virtuel, s'il est présent.
+    /// BSD name (diskN) of the virtual CD, if present.
     static func find() -> String? {
         var it: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMedia"), &it) == KERN_SUCCESS else {

@@ -2,9 +2,9 @@
 //  rtw_core_macos.c
 //  RTL8852AU-macOS
 //
-//  « Core » macOS au-dessus de la PHL Realtek : l'équivalent minimal de
-//  core/rtw_phl.c (rtw_hw_init / rtw_hw_start), core/rtw_scan.c et
-//  core/rtw_recv.c du pilote Linux.
+//  macOS "core" on top of the Realtek PHL: the minimal equivalent of
+//  core/rtw_phl.c (rtw_hw_init / rtw_hw_start), core/rtw_scan.c and
+//  core/rtw_recv.c from the Linux driver.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -15,7 +15,7 @@
 #include "rtw_core_macos.h"
 #include "rtw_core_priv.h"
 
-/* Valeurs du pilote Linux (os_dep/linux/rtw_cfg.c, include/autoconf.h) */
+/* Values from the Linux driver (os_dep/linux/rtw_cfg.c, include/autoconf.h) */
 #define MACOS_MAX_XMITBUF_SZ		20480
 #define MACOS_NR_XMITBUFF		4
 #define MACOS_MAX_MGNT_XMITBUF_SZ	1536
@@ -30,7 +30,7 @@ static struct rtw_macos_core *g_core;
 
 #define WROLE(c) ((struct rtw_wifi_role_t *)(c)->wrole)
 
-/* --- Réseaux vus ------------------------------------------------------------------ */
+/* --- Networks seen ----------------------------------------------------------------- */
 
 struct bss_ies {
 	u16 bcn_interval;
@@ -80,8 +80,8 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 	rtw_macos_mutex_unlock(core->bss_lock);
 }
 
-/* Beacon (0x80) ou probe response (0x50) : BSSID = addr3, puis horodatage (8),
- * intervalle (2), capacités (2) et éléments d'information. */
+/* Beacon (0x80) or probe response (0x50): BSSID = addr3, then timestamp (8),
+ * interval (2), capabilities (2) and information elements. */
 static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 		       u8 rx_channel, s8 rssi_dbm)
 {
@@ -109,7 +109,7 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 			u8 k;
 			ssid = ie + 2;
 			ssid_len = ie[1];
-			/* Réseau caché : SSID vide ou rempli de zéros */
+			/* Hidden network: empty or zero-filled SSID */
 			for (k = 0; k < ssid_len && ssid[k] == 0; k++)
 				;
 			if (k == ssid_len)
@@ -121,7 +121,7 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 			channel = ie[2];		/* HT Operation : canal primaire */
 			ch_from_ie = true;
 		} else if (ie[0] == 1 || ie[0] == 50) {
-			/* débits pris en charge, puis débits étendus */
+			/* supported rates, then extended rates */
 			u8 k;
 			for (k = 0; k < ie[1] && ies.rates_len < sizeof(ies.rates); k++)
 				ies.rates[ies.rates_len++] = ie[2 + k];
@@ -133,15 +133,15 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 		ie += ie[1] + 2u;
 	}
 
-	/* Sans canal dans les éléments (5 GHz sans HT), on ne se fie au canal
-	 * d'écoute que pendant un scan. */
+	/* Without a channel in the elements (5 GHz without HT), trust the
+	 * listening channel only during a scan. */
 	if (!ch_from_ie && core->scan_state != RTW_MACOS_SCAN_RUNNING)
 		channel = 0;
 	core->beacons++;
 	bss_update(core, frame + 16, ssid, ssid_len, channel, rssi_dbm, cap, &ies);
 }
 
-/* rtw_core_rx_process() : vide la file de réception de la PHL. */
+/* rtw_core_rx_process(): drains the PHL receive queue. */
 static enum rtw_phl_status core_rx_process(void *drv_priv)
 {
 	struct rtw_macos_core *core = g_core;
@@ -171,7 +171,7 @@ static enum rtw_phl_status core_rx_process(void *drv_priv)
 			rtw_mlme_rx(core, frame, len);
 		}
 
-		/* Tampon copié par la PHL (_os_alloc_netbuf) : il nous revient. */
+		/* Buffer copied by the PHL (_os_alloc_netbuf): ours to free. */
 		if (rx->os_priv != NULL) {
 			rtw_macos_free(rx->os_priv, rx->os_netbuf_len);
 			rx->os_priv = NULL;
@@ -187,15 +187,15 @@ static enum rtw_phl_status core_tx_recycle(void *drv_priv,
 	return rtw_mlme_tx_recycle(txreq);
 }
 
-/* phl_cmd_ser.c ne le définit qu'avec CONFIG_PHL_CMD_SER (absent sous Linux
- * aussi) ; seul le gestionnaire d'interruptions PCIe l'appelle. */
+/* phl_cmd_ser.c only defines it with CONFIG_PHL_CMD_SER (not set on Linux
+ * either); only the PCIe interrupt handler calls it. */
 enum rtw_phl_status phl_ser_send_msg(void *phl, enum RTW_PHL_SER_NOTIFY_EVENT notify)
 {
-	rtw_macos_log("phl_ser_send_msg(%d) : non pris en charge", notify);
+	rtw_macos_log("phl_ser_send_msg(%d): not supported", notify);
 	return RTW_PHL_STATUS_FAILURE;
 }
 
-/* --- Initialisation : rtw_hw_init() puis rtw_hw_start() -------------------------- */
+/* --- Initialization: rtw_hw_init() then rtw_hw_start() --------------------------- */
 
 static void core_default_setting(struct rtw_phl_com_t *phl_com)
 {
@@ -274,7 +274,7 @@ u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
 	core_default_setting(phl_com);
 	rtw_phl_cap_pre_config(core->phl);
 
-	/* Comme Linux (CONFIG_RX_PSTS_PER_PKT) : état PHY (RSSI) par paquet */
+	/* Like Linux (CONFIG_RX_PSTS_PER_PKT): PHY status (RSSI) per packet */
 	rtw_phl_init_ppdu_sts_para(phl_com, true, false,
 				   RTW_PHL_PSTS_FLTR_MGNT | RTW_PHL_PSTS_FLTR_DATA);
 
@@ -300,7 +300,7 @@ u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
 	core->started = 1;
 	rtw_phl_get_fw_ver(core->phl, core->fw_ver, sizeof(core->fw_ver));
 
-	/* rtw_hw_iface_init() : rôle station sur le canal 1 */
+	/* rtw_hw_iface_init(): station role on channel 1 */
 	core->step = RTW_MACOS_CORE_ROLE;
 	ridx = rtw_phl_wifi_role_alloc(core->phl, core->mac_addr,
 				       PHL_RTYPE_STATION, 0, (struct rtw_wifi_role_t **)&core->wrole);
@@ -399,7 +399,7 @@ static int scan_ch_ready_cb(void *priv, struct rtw_phl_scan_param *param)
 
 static int scan_issue_pbreq_cb(void *priv, struct rtw_phl_scan_param *param)
 {
-	return 0;	/* scan passif : aucune émission */
+	return 0;	/* passive scan: no transmission */
 }
 
 static u8 scan_issue_null_data_cb(void *priv, u8 ridx, bool ps)
@@ -472,7 +472,7 @@ u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 	param->back_op_mode = SCAN_BKOP_NONE;
 	param->name = "macos";
 
-	/* Nouvelle liste : un réseau éteint ne doit pas rester affiché. */
+	/* New list: a network that went away must not stay listed. */
 	rtw_macos_mutex_lock(core->bss_lock);
 	core->bss_num = 0;
 	rtw_macos_mutex_unlock(core->bss_lock);

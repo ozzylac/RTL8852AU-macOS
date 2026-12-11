@@ -2,7 +2,7 @@
 //  kmod_info.c
 //  RTL8852AU-macOS
 //
-//  Équivalent du fichier généré par Xcode pour les kexts (_info.c).
+//  Equivalent of the file Xcode generates for kexts (_info.c).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //

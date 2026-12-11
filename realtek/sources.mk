@@ -1,4 +1,4 @@
-# Généré depuis phl/phl.mk de lwfinger/rtl8852au@865ab0f
+# Generated from phl/phl.mk of lwfinger/rtl8852au@865ab0f
 # (RTL8852A, USB, CONFIG_PHL_ARCH, CONFIG_CMD_DISP, CONFIG_WIFI_6, USE_TRUE_PHY)
 RTL_SRCS := \
 	hal_g6/btc/btc_8852a/btc_8852a.c \

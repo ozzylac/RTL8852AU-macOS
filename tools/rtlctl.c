@@ -2,17 +2,17 @@
 //  rtlctl.c
 //  RTL8852AU-macOS
 //
-//  Pilote le kext depuis le Terminal :
+//  Controls the kext from Terminal:
 //
-//    sudo rtlctl connect "Nom du réseau"   (demande le mot de passe)
-//    pbpaste | sudo rtlctl connect "Nom du réseau" -   (presse-papiers)
+//    sudo rtlctl connect "Network name"   (prompts for the password)
+//    pbpaste | sudo rtlctl connect "Network name" -   (clipboard)
 //    sudo rtlctl disconnect
 //    rtlctl status
-//    rtlctl scan                            (réseaux vus au dernier scan)
+//    rtlctl scan                            (networks seen in the last scan)
 //
-//  Le mot de passe ne quitte pas ce programme : on calcule ici la clé
-//  WPA2 (PMK = PBKDF2-SHA1(mot de passe, SSID, 4096 tours, 32 octets)) et
-//  seule cette clé est transmise au kext.
+//  The password never leaves this program: the WPA2 key is derived here
+//  (PMK = PBKDF2-SHA1(password, SSID, 4096 iterations, 32 bytes)) and
+//  only that key is sent to the kext.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -32,7 +32,7 @@ static io_service_t find_kext(void)
 	io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault,
 						     IOServiceMatching("RTL8852AU"));
 	if (s == IO_OBJECT_NULL)
-		fprintf(stderr, "Kext RTL8852AU introuvable (clé branchée ? CD « TP-Link » éjecté ?)\n");
+		fprintf(stderr, "RTL8852AU kext not found (adapter plugged in? \"TP-Link\" CD ejected?)\n");
 	return s;
 }
 
@@ -76,17 +76,17 @@ static void print_status(io_service_t s)
 	get_str(s, "RTL Link SSID", ssid, sizeof(ssid));
 	get_str(s, "RTL Link BSSID", bssid, sizeof(bssid));
 
-	printf("État        : %s\n", state[0] ? state : "?");
+	printf("State       : %s\n", state[0] ? state : "?");
 	if (ssid[0])
-		printf("Réseau      : %s (%s, canal %ld)\n", ssid, bssid,
+		printf("Network     : %s (%s, channel %ld)\n", ssid, bssid,
 		       get_num(s, "RTL Link Channel"));
 	if (get_num(s, "RTL Link Error") > 0)
 		printf("Erreur      : %s (code %ld)\n", err,
 		       get_num(s, "RTL Link Status Code"));
 	if (get_num(s, "RTL Link AID") > 0)
 		printf("AID         : %ld\n", get_num(s, "RTL Link AID"));
-	printf("Trames      : %ld envoyées, %ld EAPOL reçues, %ld données reçues "
-	       "dont %ld déchiffrées\n",
+	printf("Frames      : %ld sent, %ld EAPOL received, %ld data received, "
+	       "%ld decrypted\n",
 	       get_num(s, "RTL Link TX Frames"), get_num(s, "RTL Link EAPOL RX"),
 	       get_num(s, "RTL Link RX Data"), get_num(s, "RTL Link RX Decrypted"));
 
@@ -94,8 +94,8 @@ static void print_status(io_service_t s)
 	if (get_str(s, "RTL BSD Name", bsd, sizeof(bsd)))
 		printf("Interface   : %s (%s)\n", bsd,
 		       get_num(s, "RTL Net Enabled") == 1 ? "active" : "inactive");
-	printf("Données     : %ld envoyées (%ld jetées), %ld reçues (%ld jetées), "
-	       "%ld renouvellements de clé de groupe\n",
+	printf("Data        : %ld sent (%ld dropped), %ld received (%ld dropped), "
+	       "%ld group key renewals\n",
 	       get_num(s, "RTL Data TX"), get_num(s, "RTL Data TX Dropped"),
 	       get_num(s, "RTL Data RX"), get_num(s, "RTL Data RX Dropped"),
 	       get_num(s, "RTL GTK Rekeys"));
@@ -106,15 +106,15 @@ static int send_props(io_service_t s, CFDictionaryRef d)
 	kern_return_t kr = IORegistryEntrySetCFProperties(s, d);
 
 	if (kr == kIOReturnNotPrivileged) {
-		fprintf(stderr, "Il faut être root : relance avec sudo.\n");
+		fprintf(stderr, "Permission denied: run again with sudo.\n");
 		return 1;
 	}
 	if (kr == kIOReturnNotReady) {
-		fprintf(stderr, "La clé n'est pas encore prête, réessaie dans quelques secondes.\n");
+		fprintf(stderr, "The adapter is not ready yet, try again in a few seconds.\n");
 		return 1;
 	}
 	if (kr != KERN_SUCCESS) {
-		fprintf(stderr, "Erreur du kext : 0x%x\n", kr);
+		fprintf(stderr, "Kext error: 0x%x\n", kr);
 		return 1;
 	}
 	return 0;
@@ -128,25 +128,25 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 	int rc;
 
 	if (slen == 0 || slen > 32) {
-		fprintf(stderr, "Nom de réseau invalide (1 à 32 octets).\n");
+		fprintf(stderr, "Invalid network name (1 to 32 bytes).\n");
 		return 1;
 	}
 	if (from_stdin) {
 		/* ex. : pbpaste | sudo rtlctl connect "SSID" - */
 		if (fgets(pass, sizeof(pass), stdin) == NULL) {
-			fprintf(stderr, "Aucun mot de passe sur l'entrée standard.\n");
+			fprintf(stderr, "No password on standard input.\n");
 			return 1;
 		}
 		pass[strcspn(pass, "\r\n")] = '\0';
-	} else if (readpassphrase("Mot de passe Wi-Fi : ", pass, sizeof(pass),
+	} else if (readpassphrase("Wi-Fi password: ", pass, sizeof(pass),
 				  RPP_REQUIRE_TTY) == NULL) {
-		fprintf(stderr, "Lecture du mot de passe impossible.\n");
+		fprintf(stderr, "Could not read the password.\n");
 		return 1;
 	}
 	plen = strlen(pass);
 	if (plen < 8 || plen > 63) {
 		memset(pass, 0, sizeof(pass));
-		fprintf(stderr, "Un mot de passe WPA2 fait de 8 à 63 caractères.\n");
+		fprintf(stderr, "A WPA2 password is 8 to 63 characters long.\n");
 		return 1;
 	}
 
@@ -161,7 +161,7 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 	CFDataRef vPmk = CFDataCreate(NULL, pmk, sizeof(pmk));
 	memset(pmk, 0, sizeof(pmk));
 	if (vSsid == NULL || vPmk == NULL) {
-		fprintf(stderr, "Nom de réseau non UTF-8.\n");
+		fprintf(stderr, "Network name is not UTF-8.\n");
 		return 1;
 	}
 
@@ -183,12 +183,12 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 	if (rc != 0)
 		return rc;
 
-	printf("Connexion à « %s »...\n", ssid);
+	printf("Connecting to \"%s\"...\n", ssid);
 	sleep(1);
 	for (int i = 0; i < 90; i++) {
 		long st = get_num(s, "RTL Link State");
 
-		if (st == 6 || st == 7 || st == 8)	/* connecté, échec, déconnecté */
+		if (st == 6 || st == 7 || st == 8)	/* connected, failed, disconnected */
 			break;
 		sleep(1);
 	}
@@ -219,7 +219,7 @@ static int cmd_scan(io_service_t s)
 	char line[256];
 
 	if (v == NULL || CFGetTypeID(v) != CFArrayGetTypeID()) {
-		fprintf(stderr, "Aucun résultat de scan.\n");
+		fprintf(stderr, "No scan results.\n");
 		if (v != NULL)
 			CFRelease(v);
 		return 1;
@@ -237,8 +237,8 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"Usage :\n"
-		"  sudo rtlctl connect \"Nom du réseau\"\n"
-		"  pbpaste | sudo rtlctl connect \"Nom du réseau\" -\n"
+		"  sudo rtlctl connect \"Network name\"\n"
+		"  pbpaste | sudo rtlctl connect \"Network name\" -\n"
 		"  sudo rtlctl disconnect\n"
 		"  rtlctl status\n"
 		"  rtlctl scan\n");

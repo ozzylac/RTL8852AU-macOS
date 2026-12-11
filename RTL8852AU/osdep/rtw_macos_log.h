@@ -2,7 +2,7 @@
 //  rtw_macos_log.h
 //  RTL8852AU-macOS
 //
-//  Tampon des derniers messages du code Realtek, publié dans ioreg.
+//  Buffer of the latest Realtek code messages, published in ioreg.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -22,7 +22,7 @@ extern "C" {
 void rtw_macos_log_init(void);
 void rtw_macos_log_fini(void);
 
-// Copie au plus max messages, du plus ancien au plus récent ; renvoie le nombre copié.
+// Copies at most max messages, oldest to newest; returns the number copied.
 uint32_t rtw_macos_log_copy(char (*out)[RTW_LOG_LINE_LEN], uint32_t max);
 
 #ifdef __cplusplus

@@ -2,8 +2,8 @@
 //  osdep_sync.cpp
 //  RTL8852AU-macOS
 //
-//  Primitives d'exécution attendues par la PHL Realtek, avec la même
-//  sémantique que leurs équivalents Linux (pltfm_ops_linux.h) :
+//  Execution primitives expected by the Realtek PHL, with the same
+//  semantics as their Linux equivalents (pltfm_ops_linux.h):
 //  timer_list, semaphore, completion, tasklet / work_struct, kthread.
 //
 //  SPDX-License-Identifier: GPL-2.0-only
@@ -38,11 +38,11 @@ static uint64_t deadlineFromMs(uint32_t ms)
 }
 
 // --- thread_call ------------------------------------------------------------------
-// Sans THREAD_CALL_OPTIONS_ONCE, relancer un thread_call pendant qu'il tourne
-// démarre un nouveau thread. La tâche d'envoi USB, relancée à chaque paquet
-// pendant qu'elle bloque, a ainsi rempli le groupe « high » (500 threads) :
-// panique « thread_call group 'high' reached max thread cap ». Avec ONCE,
-// la relance attend la fin de l'exécution en cours.
+// Without THREAD_CALL_OPTIONS_ONCE, re-arming a thread_call while it runs
+// starts a new thread. The USB send task, re-armed on every packet while
+// it blocked, filled the "high" group (500 threads) this way: panic
+// "thread_call group 'high' reached max thread cap". With ONCE, re-arming
+// waits for the current run to finish.
 
 thread_call_t rtw_macos_call_alloc(thread_call_func_t fn, thread_call_param_t p0)
 {
@@ -51,9 +51,9 @@ thread_call_t rtw_macos_call_alloc(thread_call_func_t fn, thread_call_param_t p0
 }
 
 // --- Minuteurs -------------------------------------------------------------------
-// Un timer Linux annulé depuis son propre rappel ne doit pas s'attendre
-// lui-même : thread_call_cancel_wait() paniquerait. On retient donc le thread
-// qui exécute le rappel.
+// A Linux timer cancelled from its own callback must not wait for itself:
+// thread_call_cancel_wait() would panic. So we record the thread running
+// the callback.
 
 struct RtwTimer {
     thread_call_t call;
@@ -90,7 +90,7 @@ void rtw_macos_timer_set(void *p, uint32_t ms)
     RtwTimer *t = static_cast<RtwTimer *>(p);
     if (t == nullptr)
         return;
-    // Comme mod_timer() : remplace une échéance déjà programmée.
+    // Like mod_timer(): replaces an already armed deadline.
     thread_call_enter_delayed(t->call, deadlineFromMs(ms));
 }
 
@@ -112,15 +112,15 @@ void rtw_macos_timer_free(void *p)
         return;
     rtw_macos_timer_cancel(t, 1);
     if (t->running == current_thread()) {
-        // Libéré depuis son propre rappel : on laisse fuir plutôt que paniquer.
-        rtw_macos_log("timer %p libéré depuis son rappel, ignoré", t);
+        // Freed from its own callback: leak rather than panic.
+        rtw_macos_log("timer %p freed from its callback, ignored", t);
         return;
     }
     thread_call_free(t->call);
     freeObject(t);
 }
 
-// --- Sémaphores ---------------------------------------------------------------------
+// --- Semaphores ----------------------------------------------------------------------
 
 struct RtwSema {
     IOLock *lock;
@@ -173,7 +173,7 @@ void rtw_macos_sema_down(void *p)
     IOLockUnlock(s->lock);
 }
 
-// --- Événements (completion) -------------------------------------------------------
+// --- Events (completion) -----------------------------------------------------------
 
 struct RtwEvent {
     IOLock *lock;
@@ -250,9 +250,9 @@ int rtw_macos_event_wait(void *p, uint32_t ms)
     return ok;
 }
 
-// --- Tâches différées (tasklet, work_struct) ----------------------------------------
-// Un tasklet Linux ne tourne jamais en parallèle de lui-même : l'option ONCE
-// (rtw_macos_call_alloc) l'assure ; runLock reste par sécurité.
+// --- Deferred work (tasklet, work_struct) -------------------------------------------
+// A Linux tasklet never runs concurrently with itself: the ONCE option
+// (rtw_macos_call_alloc) ensures it; runLock stays as a safeguard.
 
 struct RtwWork {
     thread_call_t call;
@@ -296,7 +296,7 @@ void rtw_macos_work_schedule(void *p)
 {
     RtwWork *w = static_cast<RtwWork *>(p);
     if (w != nullptr)
-        thread_call_enter(w->call);   // déjà en attente : pas de doublon
+        thread_call_enter(w->call);   // already pending: no duplicate
 }
 
 void rtw_macos_work_free(void *p)
@@ -305,7 +305,7 @@ void rtw_macos_work_free(void *p)
     if (w == nullptr)
         return;
     if (w->running == current_thread()) {
-        rtw_macos_log("tâche %p libérée depuis elle-même, ignorée", w);
+        rtw_macos_log("work %p freed from itself, ignored", w);
         return;
     }
     thread_call_cancel_wait(w->call);
@@ -315,8 +315,8 @@ void rtw_macos_work_free(void *p)
 }
 
 // --- Threads (kthread) ---------------------------------------------------------------
-// _os_thread_stop() lève le drapeau d'arrêt ; le thread finit par
-// _os_thread_wait_stop(), qui attend _os_thread_deinit() (kthread_stop).
+// _os_thread_stop() raises the stop flag; the thread ends with
+// _os_thread_wait_stop(), which waits for _os_thread_deinit() (kthread_stop).
 
 struct RtwThread {
     int (*fn)(void *);
@@ -336,7 +336,7 @@ static void threadMain(void *param, wait_result_t)
     t->done = true;
     IOLockWakeup(t->lock, &t->done, false);
     IOLockUnlock(t->lock);
-    // t peut être libéré dès ici par rtw_macos_thread_deinit().
+    // t may be freed from here on by rtw_macos_thread_deinit().
 
     thread_terminate(current_thread());
 }
