@@ -236,7 +236,7 @@ static int cmd_scan(io_service_t s)
 static void usage(void)
 {
 	fprintf(stderr,
-		"Usage :\n"
+		"Usage:\n"
 		"  sudo rtlctl connect \"Network name\"\n"
 		"  pbpaste | sudo rtlctl connect \"Network name\" -\n"
 		"  sudo rtlctl disconnect\n"

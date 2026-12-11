@@ -422,7 +422,7 @@ uint8_t rtw_macos_usb_read_port(void *h, void *rxobj, uint8_t *inbuf,
         return 1;
     IOReturn ret = io->readAsync(pipe_idx, rxobj, inbuf, inbuf_len);
     if (ret != kIOReturnSuccess) {
-        rtw_macos_log("bulk IN %u : erreur 0x%x", pipe_idx, ret);
+        rtw_macos_log("bulk IN %u: error 0x%x", pipe_idx, ret);
         return 1;
     }
     return 0;
