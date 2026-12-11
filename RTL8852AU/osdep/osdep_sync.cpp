@@ -37,6 +37,19 @@ static uint64_t deadlineFromMs(uint32_t ms)
     return deadline;
 }
 
+// --- thread_call ------------------------------------------------------------------
+// Sans THREAD_CALL_OPTIONS_ONCE, relancer un thread_call pendant qu'il tourne
+// démarre un nouveau thread. La tâche d'envoi USB, relancée à chaque paquet
+// pendant qu'elle bloque, a ainsi rempli le groupe « high » (500 threads) :
+// panique « thread_call group 'high' reached max thread cap ». Avec ONCE,
+// la relance attend la fin de l'exécution en cours.
+
+thread_call_t rtw_macos_call_alloc(thread_call_func_t fn, thread_call_param_t p0)
+{
+    return thread_call_allocate_with_options(fn, p0, THREAD_CALL_PRIORITY_KERNEL,
+                                             THREAD_CALL_OPTIONS_ONCE);
+}
+
 // --- Minuteurs -------------------------------------------------------------------
 // Un timer Linux annulé depuis son propre rappel ne doit pas s'attendre
 // lui-même : thread_call_cancel_wait() paniquerait. On retient donc le thread
@@ -64,7 +77,7 @@ void *rtw_macos_timer_alloc(void (*fn)(void *), void *ctx)
         return nullptr;
     t->fn = fn;
     t->ctx = ctx;
-    t->call = thread_call_allocate(timerFire, t);
+    t->call = rtw_macos_call_alloc(timerFire, t);
     if (t->call == nullptr) {
         freeObject(t);
         return nullptr;
@@ -238,8 +251,8 @@ int rtw_macos_event_wait(void *p, uint32_t ms)
 }
 
 // --- Tâches différées (tasklet, work_struct) ----------------------------------------
-// Un thread_call peut tourner en parallèle de lui-même ; un tasklet Linux non :
-// runLock sérialise les exécutions.
+// Un tasklet Linux ne tourne jamais en parallèle de lui-même : l'option ONCE
+// (rtw_macos_call_alloc) l'assure ; runLock reste par sécurité.
 
 struct RtwWork {
     thread_call_t call;
@@ -267,7 +280,7 @@ void *rtw_macos_work_alloc(void (*fn)(void *), void *arg)
     w->fn = fn;
     w->arg = arg;
     w->runLock = IOLockAlloc();
-    w->call = thread_call_allocate(workFire, w);
+    w->call = rtw_macos_call_alloc(workFire, w);
     if (w->runLock == nullptr || w->call == nullptr) {
         if (w->call != nullptr)
             thread_call_free(w->call);

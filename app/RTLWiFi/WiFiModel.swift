@@ -1,0 +1,302 @@
+//
+//  WiFiModel.swift — RTL Wi-Fi
+//  RTL8852AU-macOS
+//
+//  État partagé par l'icône de la barre de menus et la fenêtre de réglages :
+//  lecture du kext toutes les 2 s, connexion automatique, actions.
+//
+//  SPDX-License-Identifier: GPL-2.0-only
+//
+
+import AppKit
+import Combine
+import ServiceManagement
+
+final class WiFiModel: ObservableObject {
+    static let shared = WiFiModel()
+
+    @Published private(set) var status = KextStatus()
+    @Published private(set) var knownSSIDs: [String] = []
+    @Published private(set) var pendingSSID: String?
+    @Published private(set) var ipAddress: String?
+
+    private let defaults = UserDefaults.standard
+    private var timer: Timer?
+
+    // Connexion demandée par l'utilisateur, pas encore aboutie
+    private var pendingPassword: String?
+    private var pendingRemember = false
+    private var pendingSawProgress = false
+    private var pendingSince = Date.distantPast
+
+    // Connexion automatique
+    private var nextAutoTry = Date.distantPast
+    private var autoBackoff: TimeInterval = 15
+    private var ejecting = false
+    private var userDisconnected = false     // « Se déconnecter » : jusqu'au prochain choix
+
+    // MARK: Réglages
+
+    /// Interrupteur « Wi-Fi » : éteint = déconnecté et pas de reconnexion.
+    var wifiEnabled: Bool {
+        get { defaults.object(forKey: "wifiEnabled") as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: "wifiEnabled")
+            if newValue {
+                userDisconnected = false
+                nextAutoTry = .distantPast
+                autoBackoff = 15
+            } else {
+                clearPending()
+                Kext.disconnect()
+            }
+        }
+    }
+
+    var autoConnect: Bool {
+        get { defaults.object(forKey: "autoConnect") as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: "autoConnect")
+            if newValue {
+                nextAutoTry = .distantPast
+                autoBackoff = 15
+            }
+        }
+    }
+
+    var lastSSID: String? {
+        get { defaults.string(forKey: "lastSSID") }
+        set { objectWillChange.send(); defaults.set(newValue, forKey: "lastSSID") }
+    }
+
+    var launchAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            objectWillChange.send()
+            do {
+                if newValue { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+            } catch {
+                Prompts.alert("Réglage impossible",
+                              "macOS a refusé : \(error.localizedDescription)\n"
+                              + "Vérifie Réglages Système > Général > Ouverture.")
+            }
+        }
+    }
+
+    // MARK: Vues dérivées
+
+    var connectedNetwork: Network? {
+        guard status.link == .connected else { return nil }
+        return status.networks.first { $0.ssid == status.linkSSID }
+            ?? Network(ssid: status.linkSSID, rssi: -100, channel: status.linkChannel,
+                       security: .wpa2Personal)
+    }
+
+    var connectingSSID: String? {
+        guard status.link.inProgress else { return nil }
+        return pendingSSID ?? (status.linkSSID.isEmpty ? lastSSID : status.linkSSID)
+    }
+
+    var knownNetworksInRange: [Network] {
+        status.networks.filter { knownSSIDs.contains($0.ssid) && $0.ssid != status.linkSSID }
+    }
+
+    var otherNetworks: [Network] {
+        status.networks.filter { !knownSSIDs.contains($0.ssid) && $0.ssid != status.linkSSID }
+    }
+
+    enum Summary { case off, absent, starting, connected, connecting, failed, idle }
+
+    var summary: Summary {
+        if !wifiEnabled { return .off }
+        if !status.present { return .absent }
+        if !status.ready { return .starting }
+        switch status.link {
+        case .connected: return .connected
+        case .failed, .disconnected: return .failed
+        case let l where l.inProgress: return .connecting
+        default: return .idle
+        }
+    }
+
+    var summaryText: String {
+        switch summary {
+        case .off: return "Wi-Fi désactivé"
+        case .absent: return "Clé Wi-Fi absente"
+        case .starting: return "Démarrage de la clé…"
+        case .connected: return "Connecté à « \(status.linkSSID) »"
+        case .connecting:
+            if let s = connectingSSID { return "Connexion à « \(s) »…" }
+            return status.link.label
+        case .failed:
+            return status.linkErrorName.isEmpty ? status.link.label
+                : "Échec : \(status.linkErrorName)"
+        case .idle: return "Non connecté"
+        }
+    }
+
+    // MARK: Boucle
+
+    func start() {
+        refresh()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    func refresh() {
+        status = Kext.status()
+        knownSSIDs = Keychain.savedSSIDs()
+        ipAddress = status.bsdName.flatMap(ipv4Address(of:))
+        if !status.present {
+            ejectZeroCDIfNeeded()
+        }
+        followPending()
+        autoConnectIfNeeded()
+    }
+
+    private func ejectZeroCDIfNeeded() {
+        guard !ejecting else { return }
+        ejecting = true
+        DispatchQueue.global(qos: .utility).async {
+            if let bsd = ZeroCD.find() {
+                ZeroCD.eject(bsd)
+            }
+            DispatchQueue.main.async { self.ejecting = false }
+        }
+    }
+
+    private func followPending() {
+        guard let ssid = pendingSSID else { return }
+        if status.link.inProgress { pendingSawProgress = true }
+        let settled = pendingSawProgress || Date().timeIntervalSince(pendingSince) > 6
+
+        if status.link == .connected && status.linkSSID == ssid {
+            if pendingRemember, let pw = pendingPassword {
+                Keychain.save(ssid, pw)
+                knownSSIDs = Keychain.savedSSIDs()
+            }
+            if knownSSIDs.contains(ssid) {
+                lastSSID = ssid
+            }
+            autoBackoff = 15
+            clearPending()
+        } else if settled && (status.link == .failed || status.link == .disconnected) {
+            let reason = status.linkErrorName
+            clearPending()
+            DispatchQueue.main.async { self.offerRetry(ssid: ssid, reason: reason) }
+        } else if Date().timeIntervalSince(pendingSince) > 180 {
+            clearPending()
+        }
+    }
+
+    private func clearPending() {
+        pendingSSID = nil
+        pendingPassword = nil
+        pendingRemember = false
+        pendingSawProgress = false
+    }
+
+    private func autoConnectIfNeeded() {
+        guard wifiEnabled, autoConnect, !userDisconnected, pendingSSID == nil,
+              status.present, status.ready,
+              status.link == .idle || status.link == .failed || status.link == .disconnected,
+              Date() >= nextAutoTry else { return }
+
+        // Le dernier réseau d'abord, sinon le réseau connu au meilleur signal
+        let candidates = ([lastSSID].compactMap { $0 } + knownNetworksInRange.map(\.ssid))
+            .filter { knownSSIDs.contains($0) }
+        guard let ssid = candidates.first else { return }
+
+        nextAutoTry = Date().addingTimeInterval(autoBackoff)
+        autoBackoff = min(autoBackoff * 2, 300)
+        guard let pw = Keychain.password(ssid), let pmk = derivePMK(password: pw, ssid: ssid) else { return }
+        if Kext.connect(ssid: ssid, pmk: pmk) == KERN_SUCCESS {
+            pendingSSID = ssid
+            pendingPassword = nil
+            pendingRemember = false
+            pendingSawProgress = false
+            pendingSince = Date()
+            // Échec d'une reconnexion automatique : pas de fenêtre
+            silentPending = true
+        }
+    }
+
+    private var silentPending = false
+
+    private func offerRetry(ssid: String, reason: String) {
+        if silentPending {
+            silentPending = false
+            return
+        }
+        if Prompts.failure(ssid: ssid, reason: reason),
+           let (pw, remember) = Prompts.password(ssid: ssid, retry: true) {
+            startConnect(ssid: ssid, password: pw, remember: remember, typed: true)
+        }
+    }
+
+    // MARK: Actions
+
+    func join(_ ssid: String) {
+        if status.link == .connected && status.linkSSID == ssid { return }
+        if !wifiEnabled { wifiEnabled = true }
+        userDisconnected = false
+        if let pw = Keychain.password(ssid) {
+            startConnect(ssid: ssid, password: pw, remember: false, typed: false)
+        } else if let (pw, remember) = Prompts.password(ssid: ssid, retry: false) {
+            startConnect(ssid: ssid, password: pw, remember: remember, typed: true)
+        }
+    }
+
+    private func startConnect(ssid: String, password: String, remember: Bool, typed: Bool) {
+        guard let pmk = derivePMK(password: password, ssid: ssid) else { return }
+        let kr = Kext.connect(ssid: ssid, pmk: pmk)
+        switch kr {
+        case KERN_SUCCESS:
+            silentPending = false
+            pendingSSID = ssid
+            pendingPassword = typed ? password : nil
+            pendingRemember = remember
+            pendingSawProgress = false
+            pendingSince = Date()
+            if !typed { lastSSID = ssid }
+        case kIOReturnNotPrivileged:
+            Prompts.alert("Accès refusé", "Seul un compte administrateur peut changer de réseau Wi-Fi.")
+        case kIOReturnNotReady:
+            Prompts.alert("La clé n'est pas encore prête", "Réessaie dans quelques secondes.")
+        case kIOReturnNoDevice:
+            Prompts.alert("Clé Wi-Fi absente", "Branche la clé TP-Link Archer TX20U Plus.")
+        default:
+            Prompts.alert("Connexion impossible", String(format: "Erreur du pilote : 0x%x", kr))
+        }
+        refresh()
+    }
+
+    func disconnect() {
+        clearPending()
+        userDisconnected = true     // sinon la reconnexion automatique repartirait
+        Kext.disconnect()
+        refresh()
+    }
+
+    func scan() {
+        if Kext.scan() == kIOReturnNotPrivileged {
+            Prompts.alert("Accès refusé", "Seul un compte administrateur peut lancer une recherche.")
+        }
+        refresh()
+    }
+
+    var canScan: Bool {
+        status.present && status.ready && !status.scanning
+            && status.link != .connected && !status.link.inProgress
+    }
+
+    func forget(_ ssid: String) {
+        Keychain.delete(ssid)
+        if lastSSID == ssid { lastSSID = nil }
+        knownSSIDs = Keychain.savedSSIDs()
+    }
+}

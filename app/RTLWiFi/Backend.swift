@@ -1,0 +1,267 @@
+//
+//  Backend.swift — RTL Wi-Fi
+//  RTL8852AU-macOS
+//
+//  Dialogue avec le kext RTL8852AU (registre IOKit), clé WPA2, trousseau,
+//  CD d'installation de la clé.
+//
+//  Le mot de passe ne quitte jamais cette app : elle calcule la clé WPA2
+//  (PMK = PBKDF2-SHA1(mot de passe, SSID, 4096, 32)) et n'envoie que cette
+//  clé au kext.
+//
+//  Elle éjecte aussi le « CD d'installation » que la clé présente au
+//  démarrage (USB 0bda:1a2b) : tant qu'il est là, le Wi-Fi n'existe pas.
+//
+//  SPDX-License-Identifier: GPL-2.0-only
+//
+
+import Foundation
+import CommonCrypto
+import IOKit
+import Security
+
+// MARK: - Kext
+
+enum LinkState: Int {
+    case idle = 0, search, prepare, auth, assoc, handshake, connected, failed, disconnected
+
+    var inProgress: Bool { (1...5).contains(rawValue) }
+
+    var label: String {
+        switch self {
+        case .idle: return "Non connecté"
+        case .search: return "Recherche du réseau…"
+        case .prepare: return "Préparation…"
+        case .auth: return "Authentification…"
+        case .assoc: return "Association…"
+        case .handshake: return "Échange de clés…"
+        case .connected: return "Connecté"
+        case .failed: return "Échec de la connexion"
+        case .disconnected: return "Déconnecté par la box"
+        }
+    }
+}
+
+enum Security: Int {
+    case open = 0, wpa2Personal, other
+}
+
+struct Network: Identifiable, Equatable {
+    var id: String { ssid }
+    let ssid: String
+    var rssi: Int
+    var channel: Int
+    let security: Security
+}
+
+struct KextStatus {
+    var present = false
+    var ready = false
+    var link = LinkState.idle
+    var linkError = 0
+    var linkErrorName = ""
+    var linkSSID = ""
+    var linkBSSID = ""
+    var linkChannel = 0
+    var bsdName: String?
+    var macAddress = ""
+    var dataTX = 0
+    var dataRX = 0
+    var dataDropped = 0
+    var gtkRekeys = 0
+    var scanning = false
+    var networks: [Network] = []
+}
+
+enum Kext {
+    static let className = "RTL8852AU"
+
+    static func service() -> io_service_t {
+        IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(className))
+    }
+
+    static func status() -> KextStatus {
+        var st = KextStatus()
+        let s = service()
+        guard s != IO_OBJECT_NULL else { return st }
+        defer { IOObjectRelease(s) }
+        st.present = true
+
+        var props: Unmanaged<CFMutableDictionary>?
+        guard IORegistryEntryCreateCFProperties(s, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+              let d = props?.takeRetainedValue() as? [String: Any] else { return st }
+
+        func num(_ k: String) -> Int? { (d[k] as? NSNumber)?.intValue }
+
+        st.ready = num("RTL Core Step") == 6 && num("RTL Core Status") == 0
+        st.link = LinkState(rawValue: num("RTL Link State") ?? 0) ?? .idle
+        st.linkError = num("RTL Link Error") ?? 0
+        st.linkErrorName = d["RTL Link Error Name"] as? String ?? ""
+        st.linkSSID = d["RTL Link SSID"] as? String ?? ""
+        st.linkBSSID = d["RTL Link BSSID"] as? String ?? ""
+        st.linkChannel = num("RTL Link Channel") ?? 0
+        st.bsdName = d["RTL BSD Name"] as? String
+        if let mac = d["IOMACAddress"] as? Data {
+            st.macAddress = mac.map { String(format: "%02x", $0) }.joined(separator: ":")
+        }
+        st.dataTX = num("RTL Data TX") ?? 0
+        st.dataRX = num("RTL Data RX") ?? 0
+        st.dataDropped = (num("RTL Data TX Dropped") ?? 0) + (num("RTL Data RX Dropped") ?? 0)
+        st.gtkRekeys = num("RTL GTK Rekeys") ?? 0
+        let scan = num("RTL Scan State") ?? 0
+        st.scanning = scan == 1 || scan == 2
+
+        // Un réseau par nom, avec le meilleur signal
+        var best: [String: Network] = [:]
+        for item in d["RTL Network List"] as? [[String: Any]] ?? [] {
+            guard let raw = item["SSID"] as? Data, !raw.isEmpty, raw.contains(where: { $0 != 0 }),
+                  let ssid = String(data: raw, encoding: .utf8) else { continue }
+            let rssi = Int(Int32(truncatingIfNeeded: (item["RSSI"] as? NSNumber)?.int64Value ?? 0))
+            let net = Network(ssid: ssid,
+                              rssi: rssi == 0 ? -100 : rssi,
+                              channel: (item["Channel"] as? NSNumber)?.intValue ?? 0,
+                              security: Security(rawValue: (item["Security"] as? NSNumber)?.intValue ?? 2) ?? .other)
+            if let old = best[ssid], old.rssi >= net.rssi { continue }
+            best[ssid] = net
+        }
+        st.networks = best.values.sorted { $0.rssi > $1.rssi }
+        return st
+    }
+
+    @discardableResult
+    static func send(_ dict: [String: Any]) -> kern_return_t {
+        let s = service()
+        guard s != IO_OBJECT_NULL else { return kIOReturnNoDevice }
+        defer { IOObjectRelease(s) }
+        return IORegistryEntrySetCFProperties(s, dict as CFDictionary)
+    }
+
+    static func connect(ssid: String, pmk: Data) -> kern_return_t {
+        send(["RTL Connect": ["SSID": ssid, "PMK": pmk]])
+    }
+
+    @discardableResult static func disconnect() -> kern_return_t { send(["RTL Disconnect": true]) }
+    @discardableResult static func scan() -> kern_return_t { send(["RTL Scan": true]) }
+}
+
+// MARK: - Crypto et trousseau
+
+func derivePMK(password: String, ssid: String) -> Data? {
+    let pw = Array(password.utf8)
+    let salt = Array(ssid.utf8)
+    var out = [UInt8](repeating: 0, count: 32)
+    let rc = pw.withUnsafeBufferPointer { p in
+        CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2),
+                             UnsafeRawPointer(p.baseAddress!).assumingMemoryBound(to: CChar.self), p.count,
+                             salt, salt.count,
+                             CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1), 4096,
+                             &out, out.count)
+    }
+    defer { for i in out.indices { out[i] = 0 } }
+    return rc == kCCSuccess ? Data(out) : nil
+}
+
+enum Keychain {
+    static let service = "RTL8852AU Wi-Fi"
+
+    private static func base(_ ssid: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: ssid]
+    }
+
+    static func has(_ ssid: String) -> Bool {
+        var q = base(ssid)
+        q[kSecReturnAttributes as String] = true
+        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func password(_ ssid: String) -> String? {
+        var q = base(ssid)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var r: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess,
+              let d = r as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    static func save(_ ssid: String, _ password: String) {
+        delete(ssid)
+        var q = base(ssid)
+        q[kSecValueData as String] = Data(password.utf8)
+        q[kSecAttrLabel as String] = "Wi-Fi TX20U Plus : \(ssid)"
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func delete(_ ssid: String) {
+        SecItemDelete(base(ssid) as CFDictionary)
+    }
+
+    /// Réseaux mémorisés (sans lire les mots de passe).
+    static func savedSSIDs() -> [String] {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecReturnAttributes as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitAll]
+        var r: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess,
+              let items = r as? [[String: Any]] else { return [] }
+        return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
+    }
+}
+
+// MARK: - CD d'installation de la clé (mode « ZeroCD », USB 0bda:1a2b)
+
+enum ZeroCD {
+    /// Nom BSD (diskN) du CD virtuel, s'il est présent.
+    static func find() -> String? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMedia"), &it) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(it) }
+        let opts = IOOptionBits(kIORegistryIterateParents | kIORegistryIterateRecursively)
+        var m = IOIteratorNext(it)
+        while m != 0 {
+            defer { IOObjectRelease(m); m = IOIteratorNext(it) }
+            guard (IORegistryEntryCreateCFProperty(m, "Whole" as CFString, kCFAllocatorDefault, 0)?
+                    .takeRetainedValue() as? Bool) == true else { continue }
+            let vid = IORegistryEntrySearchCFProperty(m, kIOServicePlane, "idVendor" as CFString, kCFAllocatorDefault, opts) as? Int
+            let pid = IORegistryEntrySearchCFProperty(m, kIOServicePlane, "idProduct" as CFString, kCFAllocatorDefault, opts) as? Int
+            if vid == 0x0bda && pid == 0x1a2b,
+               let bsd = IORegistryEntryCreateCFProperty(m, "BSD Name" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? String {
+                return bsd
+            }
+        }
+        return nil
+    }
+
+    static func eject(_ bsd: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil")
+        p.arguments = ["eject", "/dev/\(bsd)"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
+    }
+}
+
+func ipv4Address(of ifname: String) -> String? {
+    var addrs: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&addrs) == 0, let first = addrs else { return nil }
+    defer { freeifaddrs(addrs) }
+    for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+        let ifa = p.pointee
+        guard let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+              String(cString: ifa.ifa_name) == ifname else { continue }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+            return String(cString: host)
+        }
+    }
+    return nil
+}
+

@@ -89,12 +89,12 @@ bool RTL8852AU::start(IOService *provider)
     // on la lance à part pour que start() rende la main tout de suite et ne
     // puisse jamais retarder le démarrage de macOS.
     reqLock = IOLockAlloc();
-    connectCall = thread_call_allocate(connectThread, this);
-    statusCall = thread_call_allocate(statusThread, this);
-    keyCall = thread_call_allocate(keyThread, this);
+    connectCall = rtw_macos_call_alloc(connectThread, this);
+    statusCall = rtw_macos_call_alloc(statusThread, this);
+    keyCall = rtw_macos_call_alloc(keyThread, this);
 
     if (probeChip()) {
-        powerCall = thread_call_allocate(powerOnThread, this);
+        powerCall = rtw_macos_call_alloc(powerOnThread, this);
         if (powerCall != nullptr) {
             retain(); // relâché à la fin de powerOnThread
             thread_call_enter(powerCall);

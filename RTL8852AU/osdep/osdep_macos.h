@@ -109,6 +109,10 @@ void rtw_macos_usb_cancel_in(void *h);
 
 #ifdef __cplusplus
 }
+
+#include <kern/thread_call.h>
+// thread_call qui ne tourne jamais en parallèle de lui-même (option ONCE).
+thread_call_t rtw_macos_call_alloc(thread_call_func_t fn, thread_call_param_t p0);
 #endif
 
 #endif /* OSDEP_MACOS_H */
