@@ -40,6 +40,8 @@
 	</dict>
 	<key>OSBundleLibraries</key>
 	<dict>
+		<key>com.apple.iokit.IONetworkingFamily</key>
+		<string>1.5.0</string>
 		<key>com.apple.iokit.IOUSBHostFamily</key>
 		<string>1.2</string>
 		<key>com.apple.kpi.bsd</key>

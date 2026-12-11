@@ -27,6 +27,9 @@
 #include <sys/kauth.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSBoolean.h>
+#include <IOKit/network/IOBasicOutputQueue.h>
+#include <IOKit/network/IONetworkData.h>
+#include <sys/kpi_mbuf.h>
 
 // IOLog n'est plus conservé dans le journal unifié : on passe par os_log.
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "RTL8852AU: " fmt, ##__VA_ARGS__)
@@ -40,7 +43,7 @@ static void setNumber(OSDictionary *dict, const char *key, unsigned long long va
     }
 }
 
-OSDefineMetaClassAndStructors(RTL8852AU, IOService)
+OSDefineMetaClassAndStructors(RTL8852AU, IOEthernetController)
 
 static const char *transferTypeName(uint8_t bmAttributes)
 {
@@ -56,7 +59,7 @@ bool RTL8852AU::start(IOService *provider)
 {
     LOG("start");
 
-    if (!IOService::start(provider))
+    if (!IOEthernetController::start(provider))
         return false;
 
     interface = OSDynamicCast(IOUSBHostInterface, provider);
@@ -88,6 +91,7 @@ bool RTL8852AU::start(IOService *provider)
     reqLock = IOLockAlloc();
     connectCall = thread_call_allocate(connectThread, this);
     statusCall = thread_call_allocate(statusThread, this);
+    keyCall = thread_call_allocate(keyThread, this);
 
     if (probeChip()) {
         powerCall = thread_call_allocate(powerOnThread, this);
@@ -122,6 +126,16 @@ void RTL8852AU::stop(IOService *provider)
         powerCall = nullptr;
     }
 
+    // Plus de trames vers macOS, puis on retire l'interface réseau.
+    core.rx_eth_fn = nullptr;
+    core.key_fn = nullptr;
+    netEnabled = false;
+    if (netif != nullptr) {
+        detachInterface(netif, true);
+        netif->release();
+        netif = nullptr;
+    }
+
     // Connexion en cours : on l'interrompt, puis on attend la fin des tâches.
     // statusWork se reprogramme tant que stopping est faux : deux passes.
     rtw_macos_core_abort_connect(&core);
@@ -130,6 +144,12 @@ void RTL8852AU::stop(IOService *provider)
             thread_call_cancel_wait(connectCall);
         if (statusCall != nullptr)
             thread_call_cancel_wait(statusCall);
+        if (keyCall != nullptr)
+            thread_call_cancel_wait(keyCall);
+    }
+    if (keyCall != nullptr) {
+        thread_call_free(keyCall);
+        keyCall = nullptr;
     }
     if (connectCall != nullptr) {
         thread_call_free(connectCall);
@@ -154,7 +174,20 @@ void RTL8852AU::stop(IOService *provider)
         interface = nullptr;
     }
 
-    IOService::stop(provider);
+    IOEthernetController::stop(provider);
+}
+
+void RTL8852AU::free()
+{
+    if (medium != nullptr) {
+        medium->release();
+        medium = nullptr;
+    }
+    if (workLoop != nullptr) {
+        workLoop->release();
+        workLoop = nullptr;
+    }
+    IOEthernetController::free();
 }
 
 // L'interface doit être fermée ici : tant qu'on la garde ouverte, IOKit ne
@@ -172,7 +205,7 @@ bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *de
         interface = nullptr;
     }
 
-    return IOService::didTerminate(provider, options, defer);
+    return IOEthernetController::didTerminate(provider, options, defer);
 }
 
 // Registres lus par mac_ax.c avant la mise sous tension (phl/hal_g6/mac/mac_reg.h).
@@ -238,6 +271,8 @@ void RTL8852AU::powerOn()
         return;
     coreReady = true;
     scheduleStatus();
+    if (!attachEthernet())
+        LOG("interface Ethernet non créée");
 
     status = rtw_macos_core_scan(&core);
     LOG("scan demandé : %u", status);
@@ -385,6 +420,7 @@ void RTL8852AU::connectWork()
             core.link_state, core.link_error);
     }
     bzero(pmk, sizeof(pmk));
+    updateLinkStatus();
     publishLink();
     publishLog();
 }
@@ -409,6 +445,7 @@ void RTL8852AU::statusWork()
     if (stopping)
         return;
     rtw_macos_core_poll(&core);
+    updateLinkStatus();
     publishLink();
     publishCore();
     scheduleStatus();
@@ -436,6 +473,216 @@ void RTL8852AU::publishLink()
     setProperty("RTL Link EAPOL RX", core.link_eapol_rx, 32);
     setProperty("RTL Link RX Data", core.link_rx_data, 32);
     setProperty("RTL Link RX Decrypted", core.link_rx_decrypted, 32);
+    setProperty("RTL Data TX", core.data_tx, 32);
+    setProperty("RTL Data TX Dropped", core.data_tx_drop, 32);
+    setProperty("RTL Data RX", core.data_rx, 32);
+    setProperty("RTL Data RX Dropped", core.data_rx_drop, 32);
+    setProperty("RTL GTK Rekeys", core.gtk_rekeys, 32);
+    setProperty("RTL Net Enabled", static_cast<bool>(netEnabled));
+    if (netif != nullptr) {
+        OSObject *bsd = netif->getProperty("BSD Name");
+        if (bsd != nullptr)
+            setProperty("RTL BSD Name", bsd);
+    }
+}
+
+// --- Étape 6 : interface Ethernet ------------------------------------------------
+
+static const uint32_t kLinkSpeed = 54 * 1000 * 1000;   // 802.11a/g, 20 MHz
+
+bool RTL8852AU::createWorkLoop()
+{
+    workLoop = IOWorkLoop::workLoop();
+    return workLoop != nullptr;
+}
+
+IOWorkLoop *RTL8852AU::getWorkLoop() const
+{
+    return workLoop;
+}
+
+IOOutputQueue *RTL8852AU::createOutputQueue()
+{
+    // Un envoi à la fois : le core numérote les trames dans l'ordre.
+    return IOBasicOutputQueue::withTarget(this, 256);
+}
+
+bool RTL8852AU::configureInterface(IONetworkInterface *ifn)
+{
+    if (!IOEthernetController::configureInterface(ifn))
+        return false;
+    IONetworkData *data = ifn->getParameter(kIONetworkStatsKey);
+    if (data != nullptr)
+        netStats = (IONetworkStats *)(uintptr_t)data->getBuffer();
+    return true;
+}
+
+bool RTL8852AU::attachEthernet()
+{
+    OSDictionary *media = OSDictionary::withCapacity(1);
+    if (media == nullptr)
+        return false;
+    medium = IONetworkMedium::medium(kIOMediumEthernetAuto, kLinkSpeed);
+    if (medium != nullptr)
+        IONetworkMedium::addMedium(media, medium);
+    bool ok = publishMediumDictionary(media);
+    media->release();
+    if (!ok || medium == nullptr)
+        return false;
+    setCurrentMedium(medium);
+    setLinkStatus(kIONetworkLinkValid, nullptr, 0);
+
+    core.cb_ctx = this;
+    core.key_fn = keyCallback;
+    core.rx_eth_fn = rxEthCallback;
+
+    IONetworkInterface *ifn = nullptr;
+    if (!attachInterface(&ifn, true) || ifn == nullptr) {
+        core.rx_eth_fn = nullptr;
+        core.key_fn = nullptr;
+        return false;
+    }
+    netif = OSDynamicCast(IOEthernetInterface, ifn);
+    LOG("interface Ethernet créée");
+    return netif != nullptr;
+}
+
+void RTL8852AU::updateLinkStatus()
+{
+    bool up = core.link_state == RTW_MACOS_LINK_CONNECTED;
+
+    if (netif == nullptr || up == linkUp)
+        return;
+    linkUp = up;
+    if (up)
+        setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, medium, kLinkSpeed);
+    else
+        setLinkStatus(kIONetworkLinkValid, nullptr, 0);
+    LOG("lien %s", up ? "actif" : "inactif");
+}
+
+IOReturn RTL8852AU::enable(IONetworkInterface *ifn)
+{
+    if (netEnabled)
+        return kIOReturnSuccess;
+    IOOutputQueue *q = getOutputQueue();
+    if (q != nullptr) {
+        q->setCapacity(256);
+        q->start();
+    }
+    netEnabled = true;
+    linkUp = !(core.link_state == RTW_MACOS_LINK_CONNECTED);   // force la mise à jour
+    updateLinkStatus();
+    return kIOReturnSuccess;
+}
+
+IOReturn RTL8852AU::disable(IONetworkInterface *ifn)
+{
+    netEnabled = false;
+    IOOutputQueue *q = getOutputQueue();
+    if (q != nullptr) {
+        q->stop();
+        q->flush();
+    }
+    return kIOReturnSuccess;
+}
+
+UInt32 RTL8852AU::outputPacket(mbuf_t m, void *param)
+{
+    size_t len = mbuf_pkthdr_len(m);
+
+    if (!netEnabled || stopping || core.link_state != RTW_MACOS_LINK_CONNECTED ||
+        len < 14 || len > sizeof(txBuf)) {
+        freePacket(m);
+        if (netStats != nullptr)
+            netStats->outputErrors++;
+        return kIOReturnOutputDropped;
+    }
+    mbuf_copydata(m, 0, len, txBuf);
+    freePacket(m);
+    if (rtw_macos_core_tx_eth(&core, txBuf, static_cast<uint32_t>(len)) != 0) {
+        if (netStats != nullptr)
+            netStats->outputErrors++;
+        return kIOReturnOutputDropped;
+    }
+    if (netStats != nullptr)
+        netStats->outputPackets++;
+    return kIOReturnOutputSuccess;
+}
+
+void RTL8852AU::rxEthCallback(void *ctx, const uint8_t *da, const uint8_t *sa,
+                              const uint8_t *typePayload, uint32_t len)
+{
+    static_cast<RTL8852AU *>(ctx)->inputFrame(da, sa, typePayload, len);
+}
+
+// Appelé par la réception du core (hors workloop) : on remet la trame
+// Ethernet reconstituée à la pile réseau.
+void RTL8852AU::inputFrame(const uint8_t *da, const uint8_t *sa,
+                           const uint8_t *typePayload, uint32_t len)
+{
+    IOEthernetInterface *ifn = netif;
+
+    if (!netEnabled || ifn == nullptr || len < 2 || len > 2304)
+        return;
+    mbuf_t m = allocatePacket(12 + len);
+    if (m == nullptr) {
+        if (netStats != nullptr)
+            netStats->inputErrors++;
+        return;
+    }
+    if (mbuf_copyback(m, 0, 6, da, MBUF_DONTWAIT) != 0 ||
+        mbuf_copyback(m, 6, 6, sa, MBUF_DONTWAIT) != 0 ||
+        mbuf_copyback(m, 12, len, typePayload, MBUF_DONTWAIT) != 0) {
+        freePacket(m);
+        if (netStats != nullptr)
+            netStats->inputErrors++;
+        return;
+    }
+    if (netStats != nullptr)
+        netStats->inputPackets++;
+    ifn->inputPacket(m, 12 + len);
+}
+
+void RTL8852AU::keyCallback(void *ctx)
+{
+    RTL8852AU *self = static_cast<RTL8852AU *>(ctx);
+    if (!self->stopping && self->keyCall != nullptr)
+        thread_call_enter(self->keyCall);
+}
+
+void RTL8852AU::keyThread(thread_call_param_t self, thread_call_param_t)
+{
+    RTL8852AU *driver = static_cast<RTL8852AU *>(self);
+    if (!driver->stopping)
+        rtw_macos_core_service(&driver->core);
+}
+
+IOReturn RTL8852AU::getHardwareAddress(IOEthernetAddress *addr)
+{
+    memcpy(addr->bytes, core.mac_addr, kIOEthernetAddressSize);
+    return kIOReturnSuccess;
+}
+
+// La puce reçoit déjà diffusion et multidiffusion de la box.
+IOReturn RTL8852AU::setPromiscuousMode(bool active) { return kIOReturnSuccess; }
+IOReturn RTL8852AU::setMulticastMode(bool active) { return kIOReturnSuccess; }
+IOReturn RTL8852AU::setMulticastList(IOEthernetAddress *addrs, UInt32 count) { return kIOReturnSuccess; }
+
+IOReturn RTL8852AU::selectMedium(const IONetworkMedium *m)
+{
+    setCurrentMedium(m);
+    return kIOReturnSuccess;
+}
+
+const OSString *RTL8852AU::newVendorString() const
+{
+    return OSString::withCString("Realtek");
+}
+
+const OSString *RTL8852AU::newModelString() const
+{
+    return OSString::withCString("RTL8832AU Wi-Fi (TP-Link Archer TX20U Plus)");
 }
 
 void RTL8852AU::publishCore()

@@ -140,6 +140,25 @@ struct rtw_macos_core {
 	uint8_t rsn_ie[24];             /* notre élément RSN (assoc + message 2) */
 	uint8_t rsn_ie_len;
 	uint8_t eapol_version;
+	uint8_t key_replay[8];          /* dernier compteur EAPOL-Key accepté */
+
+	/* --- Étape 6 : trafic de données (interface Ethernet) --- */
+	void *tx_lock;                  /* n° de séquence + PN, ordre des envois */
+	uint64_t tx_pn;                 /* numéro de paquet CCMP (48 bits) */
+	// Appelé pour chaque trame reçue convertie en Ethernet :
+	// da, sa (6 octets) puis type (2 octets) + charge utile (len octets).
+	void (*rx_eth_fn)(void *ctx, const uint8_t *da, const uint8_t *sa,
+	                  const uint8_t *type_payload, uint32_t len);
+	// Une trame EAPOL de la box attend rtw_macos_core_service().
+	void (*key_fn)(void *ctx);
+	void *cb_ctx;
+	uint8_t gkey_rx[RTW_MACOS_FRAME_MAX];   /* sous bss_lock */
+	uint32_t gkey_rx_len;
+	uint32_t data_tx;
+	uint32_t data_tx_drop;
+	uint32_t data_rx;
+	uint32_t data_rx_drop;
+	uint32_t gtk_rekeys;
 };
 
 // drv_priv : la struct rtw_macos_dev passée à la PHL. Bloquant.
@@ -160,6 +179,14 @@ void rtw_macos_core_disconnect(struct rtw_macos_core *core);
 void rtw_macos_core_abort_connect(struct rtw_macos_core *core);
 // Défait une liaison perdue ; à appeler régulièrement depuis un thread.
 void rtw_macos_core_poll(struct rtw_macos_core *core);
+
+// Étape 6. Envoie une trame Ethernet (14 octets d'en-tête + données) à la
+// box, chiffrée par la puce. 0 si acceptée, -1 si jetée.
+int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const uint8_t *eth,
+                          uint32_t len);
+// Traite les messages EAPOL reçus une fois connecté (nouvelle clé de
+// groupe). Bloquant : depuis un thread, après key_fn.
+void rtw_macos_core_service(struct rtw_macos_core *core);
 
 #ifdef __cplusplus
 }

@@ -246,6 +246,7 @@ u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
 
 	g_core = core;
 	core->bss_lock = rtw_macos_mutex_alloc();
+	core->tx_lock = rtw_macos_mutex_alloc();
 
 	memset(&ic_info, 0, sizeof(ic_info));
 	ic_info.ic_id = RTL8852A;
@@ -353,6 +354,10 @@ void rtw_macos_core_stop(struct rtw_macos_core *core)
 	if (core->bss_lock != NULL) {
 		rtw_macos_mutex_free(core->bss_lock);
 		core->bss_lock = NULL;
+	}
+	if (core->tx_lock != NULL) {
+		rtw_macos_mutex_free(core->tx_lock);
+		core->tx_lock = NULL;
 	}
 	g_core = NULL;
 }

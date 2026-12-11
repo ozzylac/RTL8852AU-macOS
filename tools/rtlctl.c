@@ -44,6 +44,8 @@ static long get_num(io_service_t s, const char *key)
 
 	if (v != NULL && CFGetTypeID(v) == CFNumberGetTypeID())
 		CFNumberGetValue(v, kCFNumberLongType, &n);
+	else if (v != NULL && CFGetTypeID(v) == CFBooleanGetTypeID())
+		n = CFBooleanGetValue(v) ? 1 : 0;
 	if (v != NULL)
 		CFRelease(v);
 	CFRelease(k);
@@ -87,6 +89,16 @@ static void print_status(io_service_t s)
 	       "dont %ld déchiffrées\n",
 	       get_num(s, "RTL Link TX Frames"), get_num(s, "RTL Link EAPOL RX"),
 	       get_num(s, "RTL Link RX Data"), get_num(s, "RTL Link RX Decrypted"));
+
+	char bsd[32];
+	if (get_str(s, "RTL BSD Name", bsd, sizeof(bsd)))
+		printf("Interface   : %s (%s)\n", bsd,
+		       get_num(s, "RTL Net Enabled") == 1 ? "active" : "inactive");
+	printf("Données     : %ld envoyées (%ld jetées), %ld reçues (%ld jetées), "
+	       "%ld renouvellements de clé de groupe\n",
+	       get_num(s, "RTL Data TX"), get_num(s, "RTL Data TX Dropped"),
+	       get_num(s, "RTL Data RX"), get_num(s, "RTL Data RX Dropped"),
+	       get_num(s, "RTL GTK Rekeys"));
 }
 
 static int send_props(io_service_t s, CFDictionaryRef d)
