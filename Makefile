@@ -36,7 +36,7 @@ MAC      := $(RTL)/hal_g6/mac
 
 RTL_CFLAGS := $(COMMON) -std=gnu11 \
             -DPHL_PLATFORM_MACOS -DCONFIG_RTL8852A -DCONFIG_USB_HCI -DCONFIG_PHL_ARCH \
-            -DCONFIG_CMD_DISP -DCONFIG_WIFI_6 -DUSE_TRUE_PHY \
+            -DCONFIG_CMD_DISP -DCONFIG_WIFI_6 -DUSE_TRUE_PHY -DCONFIG_RX_PSTS_PER_PKT \
             -include $(SRC_DIR)/osdep/rtw_macos_types.h -I$(SRC_DIR)/osdep \
             -I$(RTL) -I$(RTL)/hal_g6 -I$(MAC) \
             -Wno-pointer-sign -Wno-sign-conversion -Wno-unused-variable \

@@ -56,7 +56,8 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		b->ssid_len = ssid_len;
 		if (channel != 0)
 			b->channel = channel;
-		b->rssi_dbm = rssi_dbm;
+		if (rssi_dbm != 0)
+			b->rssi_dbm = rssi_dbm;
 		b->capability = capability;
 		b->seen++;
 	}
@@ -85,8 +86,14 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 	left = len - (24 + 12);
 	while (left >= 2 && ie[1] + 2u <= left) {
 		if (ie[0] == 0 && ie[1] <= 32) {
+			u8 k;
 			ssid = ie + 2;
 			ssid_len = ie[1];
+			/* Réseau caché : SSID vide ou rempli de zéros */
+			for (k = 0; k < ssid_len && ssid[k] == 0; k++)
+				;
+			if (k == ssid_len)
+				ssid_len = 0;
 		} else if (ie[0] == 3 && ie[1] == 1) {
 			channel = ie[2];
 		}
@@ -227,6 +234,10 @@ u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
 
 	core_default_setting(phl_com);
 	rtw_phl_cap_pre_config(core->phl);
+
+	/* Comme Linux (CONFIG_RX_PSTS_PER_PKT) : état PHY (RSSI) par paquet */
+	rtw_phl_init_ppdu_sts_para(phl_com, true, false,
+				   RTW_PHL_PSTS_FLTR_MGNT | RTW_PHL_PSTS_FLTR_DATA);
 
 	core->step = RTW_MACOS_CORE_TRX_ALLOC;
 	st = rtw_phl_trx_alloc(core->phl);

@@ -23,6 +23,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <os/log.h>
+#include <kern/clock.h>
 
 // IOLog n'est plus conservé dans le journal unifié : on passe par os_log.
 #define LOG(fmt, ...) os_log(OS_LOG_DEFAULT, "RTL8852AU: " fmt, ##__VA_ARGS__)
@@ -210,8 +211,10 @@ void RTL8852AU::powerOn()
     LOG("scan demandé : %u", status);
     setProperty("RTL Scan Request", status, 32);
 
-    // 38 canaux × 110 ms + changements de canal : quelques secondes.
-    for (int i = 0; i < 300 && !stopping; i++) {
+    // Mesuré : ~0,8 s par canal, soit ~30 s pour 38 canaux. Marge : 2 min.
+    uint64_t t0 = 0, t1 = 0;
+    clock_get_uptime(&t0);
+    for (int i = 0; i < 1200 && !stopping; i++) {
         if (core.scan_state == RTW_MACOS_SCAN_DONE ||
             core.scan_state == RTW_MACOS_SCAN_FAILED)
             break;
@@ -221,6 +224,10 @@ void RTL8852AU::powerOn()
             publishNetworks();
         }
     }
+    clock_get_uptime(&t1);
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(t1 - t0, &ns);
+    setProperty("RTL Scan Wall ms", ns / 1000000ULL, 32);
     publishCore();
     publishNetworks();
     publishLog();
