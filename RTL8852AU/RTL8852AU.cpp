@@ -171,8 +171,7 @@ bool RTL8852AU::probeChip()
 }
 
 // Étape 3a : mise sous tension de la partie MAC (pas encore de firmware).
-// Si la puce est déjà allumée, le pilote Linux l'éteint puis la rallume ;
-// la séquence d'extinction n'est pas encore portée, on se contente de le signaler.
+// Si la puce est déjà allumée, on l'éteint puis on la rallume, comme init.c.
 void RTL8852AU::powerOn()
 {
     RtlPowerResult r = rtlMacPowerOn(io, cutVersion);
@@ -184,6 +183,11 @@ void RTL8852AU::powerOn()
     setProperty("RTL Power State Before", r.stateBefore, 8);
     setProperty("RTL Power State After", r.stateAfter, 8);
     setProperty("RTL USB Mode", r.usbMode, 8);
+    setProperty("RTL Power Cycled", r.cycled);
+    if (r.cycled) {
+        setProperty("RTL Power Off Status", r.offStatus, 32);
+        setProperty("RTL Power State Between", r.stateBetween, 8);
+    }
     if (r.status != MACSUCCESS)
         setProperty("RTL Power Failed Addr", r.failedAddr, 16);
 }

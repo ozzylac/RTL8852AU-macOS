@@ -42,6 +42,9 @@ struct RtlPowerResult {
     uint8_t  stateAfter;    // ... et après
     uint8_t  usbMode;       // 2 = USB 2.0, 3 = USB 3.0, 1 = USB 1.1
     uint16_t failedAddr;    // registre en cause si poll timeout
+    bool     cycled;        // déjà allumée : extinction puis rallumage
+    uint32_t offStatus;     // résultat de l'extinction si cycled
+    uint8_t  stateBetween;  // état entre l'extinction et le rallumage
 };
 
 // cv : cut version lue dans R_AX_SYS_CFG1 (bits 12-15), ramenée à CBV au minimum.

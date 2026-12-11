@@ -46,6 +46,7 @@
 
 // coex.h
 #define MAC_AX_NOTIFY_TP_MAJOR                    0x81
+#define MAC_AX_NOTIFY_PWR_MAJOR                   0x80
 
 // gpio_8852a.c : PINMUX_GPIO10_SW_IO10_PINEN_8852A, seule entrée SW_IO du GPIO10
 #define GPIO10_SW_IO_OFFSET                       0x02D5
@@ -64,6 +65,8 @@
 #define PWR_CCV_MSK        BIT(2)
 #define PWR_CDV_MSK        BIT(3)
 #define PWR_CEV_MSK        BIT(4)
+#define PWR_CFV_MSK        BIT(5)
+#define PWR_CGV_MSK        BIT(6)
 #define PWR_CVALL_MSK      0xFF
 
 #define PWR_INTF_MSK_SDIO  BIT(0)
@@ -126,6 +129,28 @@ static const struct mac_pwr_cfg mac_pwron_nic_8852a[] = {
     {0x0071, PWR_CVALL_MSK, PWR_INTF_MSK_PCIE, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(4), 0},
     {0x0010, PWR_CAV_MSK, PWR_INTF_MSK_PCIE, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(2), BIT(2)},
     {0x02A0, PWR_CAV_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(7) | BIT(6), 0},
+    {0xFFFF, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, 0, PWR_CMD_END, 0, 0},
+};
+
+// --- pwr_seq_8852a.c : mac_pwroff_nic_8852a, recopiée telle quelle ------------
+
+static const struct mac_pwr_cfg mac_pwroff_nic_8852a[] = {
+    {0x02F0, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, 0xFF, 0},
+    {0x02F1, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, 0xFF, 0},
+    {0x0006, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(0), BIT(0)},
+    {0x0002, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(1) | BIT(0), 0},
+    {0x0082, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(1) | BIT(0), 0},
+    {0x106D, PWR_CBV_MSK | PWR_CCV_MSK, PWR_INTF_MSK_USB, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(6), BIT(6)},
+    {0x0005, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(1), BIT(1)},
+    {0x0005, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, PWR_BASE_MAC, PWR_CMD_POLL, BIT(1), 0},
+    {0x0091, PWR_CVALL_MSK, PWR_INTF_MSK_PCIE, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(0), 0},
+    {0x0005, PWR_CVALL_MSK, PWR_INTF_MSK_PCIE, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(2), BIT(2)},
+    {0x0007, PWR_CVALL_MSK, PWR_INTF_MSK_USB, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(4), 0},
+    {0x0007, PWR_CVALL_MSK, PWR_INTF_MSK_SDIO, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(6) | BIT(4), 0},
+    {0x0005, PWR_CVALL_MSK, PWR_INTF_MSK_SDIO, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(4) | BIT(3), BIT(3)},
+    {0x0005, PWR_CCV_MSK | PWR_CDV_MSK | PWR_CEV_MSK | PWR_CFV_MSK | PWR_CGV_MSK, PWR_INTF_MSK_USB, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(4) | BIT(3), BIT(3)},
+    {0x1086, PWR_CVALL_MSK, PWR_INTF_MSK_SDIO, PWR_BASE_MAC, PWR_CMD_WRITE, BIT(0), BIT(0)},
+    {0x1086, PWR_CVALL_MSK, PWR_INTF_MSK_SDIO, PWR_BASE_MAC, PWR_CMD_POLL, BIT(1), 0},
     {0xFFFF, PWR_CVALL_MSK, PWR_INTF_MSK_ALL, 0, PWR_CMD_END, 0, 0},
 };
 
@@ -312,7 +337,58 @@ static uint32_t subPwrSeqStart(Regs &regs, uint8_t cvMsk, uint8_t intfMsk,
     return MACSUCCESS;
 }
 
-// pwr.c : mac_pwr_switch(adapter, 1), avec usb_pwr_switch_8852a() qui ne fait rien.
+// pwr.c : mac_pwr_switch(), avec usb_pwr_switch_8852a() qui ne fait rien.
+static uint32_t macPwrSwitch(Regs &regs, uint8_t cvMsk, uint8_t intfMsk, bool on,
+                             uint16_t *failedAddr)
+{
+    if (regs.r32(R_AX_GPIO_MUXCFG) & B_AX_BOOT_MODE) {
+        regs.w32(R_AX_SYS_PW_CTRL, regs.r32(R_AX_SYS_PW_CTRL) & ~B_AX_APFN_ONMAC);
+        regs.w32(R_AX_SYS_STATUS1, regs.r32(R_AX_SYS_STATUS1) & ~B_AX_AUTO_WLPON);
+        regs.w32(R_AX_GPIO_MUXCFG, regs.r32(R_AX_GPIO_MUXCFG) & ~B_AX_BOOT_MODE);
+        regs.w32(R_AX_RSV_CTRL, regs.r32(R_AX_RSV_CTRL) & ~B_AX_R_DIS_PRST);
+    }
+
+    uint8_t state = regs.pwrState();
+    if (regs.err != kIOReturnSuccess)
+        return MACIOERR;
+    if (state == MAC_AX_MAC_OFF && !on)
+        return MACSUCCESS; // "MAC has already powered off"
+
+    uint32_t ret = MACSUCCESS;
+
+    if (on) {
+        ret = patchAonIntLeaveLps(regs);
+        if (ret == MACSUCCESS) {
+            state = regs.pwrState();
+            if (regs.err != kIOReturnSuccess)
+                ret = MACIOERR;
+            else if (state == MAC_AX_MAC_ON)
+                ret = MACALRDYON;
+            else if (state == MAC_AX_MAC_LPS)
+                ret = MACPWRSTAT;
+        }
+    }
+
+    if (ret == MACSUCCESS)
+        ret = subPwrSeqStart(regs, cvMsk, intfMsk,
+                             on ? mac_pwron_nic_8852a : mac_pwroff_nic_8852a, failedAddr);
+
+    if (ret == MACSUCCESS) {
+        // patch form BT BG/LDO issue
+        regs.w8(R_AX_SCOREBOARD + 3, on ? MAC_AX_NOTIFY_TP_MAJOR : MAC_AX_NOTIFY_PWR_MAJOR);
+        if (regs.err != kIOReturnSuccess)
+            ret = MACIOERR;
+    }
+
+    // label END
+    if (on)
+        clrAonInt(regs);
+
+    return ret;
+}
+
+// init.c : mac_sys_init() -> pwr_switch(1), et si la puce est déjà allumée,
+// pwr_switch(0) puis pwr_switch(1).
 RtlPowerResult rtlMacPowerOn(RtlUsbIo &io, uint8_t cv)
 {
     Regs regs {io};
@@ -333,13 +409,6 @@ RtlPowerResult rtlMacPowerOn(RtlUsbIo &io, uint8_t cv)
             return result;
     }
 
-    if (regs.r32(R_AX_GPIO_MUXCFG) & B_AX_BOOT_MODE) {
-        regs.w32(R_AX_SYS_PW_CTRL, regs.r32(R_AX_SYS_PW_CTRL) & ~B_AX_APFN_ONMAC);
-        regs.w32(R_AX_SYS_STATUS1, regs.r32(R_AX_SYS_STATUS1) & ~B_AX_AUTO_WLPON);
-        regs.w32(R_AX_GPIO_MUXCFG, regs.r32(R_AX_GPIO_MUXCFG) & ~B_AX_BOOT_MODE);
-        regs.w32(R_AX_RSV_CTRL, regs.r32(R_AX_RSV_CTRL) & ~B_AX_R_DIS_PRST);
-    }
-
     result.stateBefore = regs.pwrState();
 
     uint32_t mode = getUsbMode(regs);
@@ -351,29 +420,15 @@ RtlPowerResult rtlMacPowerOn(RtlUsbIo &io, uint8_t cv)
         return result;
     }
 
-    uint32_t ret = patchAonIntLeaveLps(regs);
-    if (ret == MACSUCCESS) {
-        uint8_t state = regs.pwrState();
-        if (regs.err != kIOReturnSuccess)
-            ret = MACIOERR;
-        else if (state == MAC_AX_MAC_ON)
-            ret = MACALRDYON;
-        else if (state == MAC_AX_MAC_LPS)
-            ret = MACPWRSTAT;
+    uint32_t ret = macPwrSwitch(regs, cvMsk, intfMsk, true, &result.failedAddr);
+    if (ret == MACALRDYON) {
+        result.cycled = true;
+        result.offStatus = macPwrSwitch(regs, cvMsk, intfMsk, false, &result.failedAddr);
+        result.stateBetween = regs.pwrState();
+        ret = result.offStatus;
+        if (ret == MACSUCCESS)
+            ret = macPwrSwitch(regs, cvMsk, intfMsk, true, &result.failedAddr);
     }
-
-    if (ret == MACSUCCESS)
-        ret = subPwrSeqStart(regs, cvMsk, intfMsk, mac_pwron_nic_8852a, &result.failedAddr);
-
-    if (ret == MACSUCCESS) {
-        // patch form BT BG/LDO issue
-        regs.w8(R_AX_SCOREBOARD + 3, MAC_AX_NOTIFY_TP_MAJOR);
-        if (regs.err != kIOReturnSuccess)
-            ret = MACIOERR;
-    }
-
-    // mac_pwr_switch : label END
-    clrAonInt(regs);
 
     result.stateAfter = regs.pwrState();
     result.status = ret;
