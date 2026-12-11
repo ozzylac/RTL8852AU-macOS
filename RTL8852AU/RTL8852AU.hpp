@@ -13,6 +13,7 @@
 
 #include <IOKit/IOService.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
+#include <kern/thread_call.h>
 
 #include "RtlUsbIo.hpp"
 
@@ -26,10 +27,14 @@ public:
 
 private:
     void logDescriptors();
-    void probeChip();
+    bool probeChip();
+    void powerOn();
+    static void powerOnThread(thread_call_param_t self, thread_call_param_t);
 
     IOUSBHostInterface *interface {nullptr};
     RtlUsbIo io;
+    uint8_t cutVersion {0};
+    thread_call_t powerCall {nullptr};
 };
 
 #endif /* RTL8852AU_hpp */

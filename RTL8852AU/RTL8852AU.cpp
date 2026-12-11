@@ -10,6 +10,7 @@
 //
 
 #include "RTL8852AU.hpp"
+#include "RtlPower.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/usb/IOUSBHostDevice.h>
@@ -69,15 +70,39 @@ bool RTL8852AU::start(IOService *provider)
     }
 
     logDescriptors();
-    probeChip();
+
+    // La mise sous tension fait des centaines de requêtes USB et des attentes :
+    // on la lance à part pour que start() rende la main tout de suite et ne
+    // puisse jamais retarder le démarrage de macOS.
+    if (probeChip()) {
+        powerCall = thread_call_allocate(powerOnThread, this);
+        if (powerCall != nullptr) {
+            retain(); // relâché à la fin de powerOnThread
+            thread_call_enter(powerCall);
+        }
+    }
 
     registerService();
     return true;
 }
 
+void RTL8852AU::powerOnThread(thread_call_param_t self, thread_call_param_t)
+{
+    RTL8852AU *driver = static_cast<RTL8852AU *>(self);
+    driver->powerOn();
+    driver->release();
+}
+
 void RTL8852AU::stop(IOService *provider)
 {
     LOG("stop");
+
+    // didTerminate a déjà coupé les requêtes USB : le thread se termine vite.
+    if (powerCall != nullptr) {
+        thread_call_cancel_wait(powerCall);
+        thread_call_free(powerCall);
+        powerCall = nullptr;
+    }
 
     io.free();
 
@@ -113,7 +138,7 @@ bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *de
 #define R_AX_SYS_CHIPINFO   0x00FC
 #define CHIP_ID_HW_DEF_8852A 0x50
 
-void RTL8852AU::probeChip()
+bool RTL8852AU::probeChip()
 {
     uint8_t chipId = 0;
     uint32_t cfg1 = 0;
@@ -122,13 +147,13 @@ void RTL8852AU::probeChip()
     setProperty("RTL IO Status", static_cast<unsigned long long>(ret), 32);
     if (ret != kIOReturnSuccess) {
         LOG("lecture de R_AX_SYS_CHIPINFO impossible : 0x%x", ret);
-        return;
+        return false;
     }
 
     ret = io.read32(R_AX_SYS_CFG1, &cfg1);
     if (ret != kIOReturnSuccess) {
         LOG("lecture de R_AX_SYS_CFG1 impossible : 0x%x", ret);
-        return;
+        return false;
     }
 
     uint8_t cv = (cfg1 >> B_AX_CHIP_VER_SH) & B_AX_CHIP_VER_MSK;
@@ -140,6 +165,27 @@ void RTL8852AU::probeChip()
     setProperty("RTL Chip Is 8852A", chipId == CHIP_ID_HW_DEF_8852A);
     setProperty("RTL SYS_CFG1", cfg1, 32);
     setProperty("RTL Cut Version", cv, 8);
+
+    cutVersion = cv;
+    return chipId == CHIP_ID_HW_DEF_8852A;
+}
+
+// Étape 3a : mise sous tension de la partie MAC (pas encore de firmware).
+// Si la puce est déjà allumée, le pilote Linux l'éteint puis la rallume ;
+// la séquence d'extinction n'est pas encore portée, on se contente de le signaler.
+void RTL8852AU::powerOn()
+{
+    RtlPowerResult r = rtlMacPowerOn(io, cutVersion);
+
+    LOG("power on : status %u, état %u -> %u, USB %u, addr 0x%04x",
+        r.status, r.stateBefore, r.stateAfter, r.usbMode, r.failedAddr);
+
+    setProperty("RTL Power Status", r.status, 32);
+    setProperty("RTL Power State Before", r.stateBefore, 8);
+    setProperty("RTL Power State After", r.stateAfter, 8);
+    setProperty("RTL USB Mode", r.usbMode, 8);
+    if (r.status != MACSUCCESS)
+        setProperty("RTL Power Failed Addr", r.failedAddr, 16);
 }
 
 void RTL8852AU::logDescriptors()
