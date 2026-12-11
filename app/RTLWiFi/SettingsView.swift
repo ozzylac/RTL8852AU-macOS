@@ -18,7 +18,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private init() {
         let host = NSHostingController(rootView: SettingsView().environmentObject(WiFiModel.shared))
         let window = NSWindow(contentViewController: host)
-        window.title = "Wi-Fi"
+        window.title = L("Wi-Fi")
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 580, height: 660))
         window.contentMinSize = NSSize(width: 520, height: 420)
@@ -68,7 +68,7 @@ struct SignalIcon: View {
     }
 }
 
-func bandText(_ channel: Int) -> String { channel > 14 ? "5 GHz" : "2,4 GHz" }
+func bandText(_ channel: Int) -> String { channel > 14 ? L("5 GHz") : L("2.4 GHz") }
 
 // MARK: - Vue principale
 
@@ -95,18 +95,14 @@ struct SettingsView: View {
     // Interrupteur, état, réseau actuel
     private var mainSection: some View {
         Section {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 WiFiBadge()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Wi-Fi").font(.body)
-                    Text("Clé USB TP-Link Archer TX20U Plus. Choisis un réseau ci-dessous ; "
-                         + "le mot de passe est gardé dans ton trousseau.")
-                        .font(.callout).foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(L("Wi-Fi"))
                 Spacer()
                 Toggle("", isOn: Binding(get: { model.wifiEnabled }, set: { model.wifiEnabled = $0 }))
                     .toggleStyle(.switch).labelsHidden()
+                    .controlSize(.regular)
+                    .tint(.accentColor)
             }
 
             if let net = model.connectedNetwork {
@@ -115,13 +111,13 @@ struct SettingsView: View {
                         Text(net.ssid)
                         HStack(spacing: 5) {
                             Circle().fill(Color.green).frame(width: 7, height: 7)
-                            Text("Connecté").font(.callout).foregroundColor(.secondary)
+                            Text(L("Connected")).font(.callout).foregroundColor(.secondary)
                         }
                     }
                     Spacer()
                     Image(systemName: "lock.fill").foregroundColor(.secondary).font(.caption)
                     SignalIcon(rssi: net.rssi)
-                    Button("Détails…") { showDetails = true }
+                    Button(L("Details…")) { showDetails = true }
                 }
             } else {
                 HStack {
@@ -151,7 +147,7 @@ struct SettingsView: View {
     @ViewBuilder private var knownSection: some View {
         let known = model.knownSSIDs.filter { $0 != model.status.linkSSID || model.status.link != .connected }
         if !known.isEmpty {
-            Section("Réseaux connus") {
+            Section(L("Known Networks")) {
                 ForEach(known, id: \.self) { ssid in
                     let net = model.status.networks.first { $0.ssid == ssid }
                     NetworkRow(ssid: ssid, network: net, known: true)
@@ -164,7 +160,7 @@ struct SettingsView: View {
     private var otherSection: some View {
         Section {
             if model.otherNetworks.isEmpty {
-                Text(model.status.scanning ? "Recherche…" : "Aucun autre réseau")
+                Text(model.status.scanning ? L("Searching…") : L("No other networks"))
                     .foregroundColor(.secondary)
             }
             ForEach(model.otherNetworks) { net in
@@ -172,16 +168,16 @@ struct SettingsView: View {
             }
         } header: {
             HStack {
-                Text("Autres réseaux")
+                Text(L("Other Networks"))
                 Spacer()
                 if model.status.scanning {
                     ProgressView().controlSize(.small)
                 } else {
-                    Button("Rechercher") { model.scan() }
+                    Button(L("Search")) { model.scan() }
                         .controlSize(.small)
                         .disabled(!model.canScan)
-                        .help(model.canScan ? "Rechercher les réseaux à portée"
-                              : "La recherche n'est possible que déconnecté.")
+                        .help(model.canScan ? L("Search for networks in range")
+                              : L("Searching is only possible while disconnected."))
                 }
             }
         }
@@ -191,15 +187,15 @@ struct SettingsView: View {
         Section {
             Toggle(isOn: Binding(get: { model.autoConnect }, set: { model.autoConnect = $0 })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Rejoindre automatiquement les réseaux connus")
-                    Text("Au démarrage, ou si la box coupe, le Mac se reconnecte tout seul.")
+                    Text(L("Automatically join known networks"))
+                    Text(L("At startup, or if the router drops the connection, the Mac reconnects by itself."))
                         .font(.callout).foregroundColor(.secondary)
                 }
             }
             Toggle(isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ouvrir à l'ouverture de session")
-                    Text("Nécessaire pour la connexion automatique au démarrage du Mac.")
+                    Text(L("Open at login"))
+                    Text(L("Required to connect automatically when the Mac starts."))
                         .font(.callout).foregroundColor(.secondary)
                 }
             }
@@ -207,23 +203,23 @@ struct SettingsView: View {
     }
 
     private var deviceSection: some View {
-        Section("Matériel") {
-            LabeledContent("Adaptateur", value: "Realtek RTL8832AU (802.11a/b/g)")
-            LabeledContent("État de la clé", value: deviceState)
+        Section(L("Hardware")) {
+            LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g)")
+            LabeledContent(L("Adapter status"), value: deviceState)
             if let bsd = model.status.bsdName {
-                LabeledContent("Interface", value: bsd)
+                LabeledContent(L("Interface"), value: bsd)
             }
             if !model.status.macAddress.isEmpty {
-                LabeledContent("Adresse MAC", value: model.status.macAddress)
+                LabeledContent(L("MAC address"), value: model.status.macAddress)
                     .textSelection(.enabled)
             }
         }
     }
 
     private var deviceState: String {
-        if !model.status.present { return "Absente (ou CD d'installation pas encore éjecté)" }
-        if !model.status.ready { return "Démarrage…" }
-        return "Prête"
+        if !model.status.present { return L("Not found (or installer disc not ejected yet)") }
+        if !model.status.ready { return L("Starting…") }
+        return L("Ready")
     }
 }
 
@@ -248,7 +244,7 @@ struct NetworkRow: View {
             if connecting {
                 ProgressView().controlSize(.small)
             } else if hover && supported && inRange {
-                Button("Se connecter") { model.join(ssid) }
+                Button(L("Join")) { model.join(ssid) }
                     .controlSize(.small)
             }
             if network?.security != .open {
@@ -261,9 +257,9 @@ struct NetworkRow: View {
             }
             if known {
                 Menu {
-                    Button("Se connecter") { model.join(ssid) }.disabled(!inRange)
+                    Button(L("Join")) { model.join(ssid) }.disabled(!inRange)
                     Divider()
-                    Button("Oublier ce réseau") { model.forget(ssid) }
+                    Button(L("Forget This Network")) { model.forget(ssid) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -282,11 +278,11 @@ struct NetworkRow: View {
     private var connecting: Bool { model.connectingSSID == ssid }
 
     private var note: String? {
-        guard let net = network else { return known ? "Hors de portée" : nil }
+        guard let net = network else { return known ? L("Out of range") : nil }
         switch net.security {
-        case .wpa2Personal: return "\(bandText(net.channel)) · canal \(net.channel)"
-        case .open: return "Réseau ouvert : pas encore pris en charge"
-        case .other: return "Sécurité non prise en charge (WPA3 seul, entreprise…)"
+        case .wpa2Personal: return L("%@ · channel %d", bandText(net.channel), net.channel)
+        case .open: return L("Open network: not supported yet")
+        case .other: return L("Security not supported (WPA3 only, enterprise…)")
         }
     }
 }
@@ -304,8 +300,8 @@ struct DetailsView: View {
             HStack(spacing: 10) {
                 WiFiBadge()
                 VStack(alignment: .leading) {
-                    Text(net?.ssid ?? "Non connecté").font(.headline)
-                    Text(net == nil ? "" : "Connecté").font(.callout).foregroundColor(.secondary)
+                    Text(net?.ssid ?? L("Not connected")).font(.headline)
+                    Text(net == nil ? "" : L("Connected")).font(.callout).foregroundColor(.secondary)
                 }
                 Spacer()
             }
@@ -313,24 +309,24 @@ struct DetailsView: View {
 
             Form {
                 Section {
-                    LabeledContent("Sécurité", value: "WPA2 Personnel (AES-CCMP)")
-                    LabeledContent("Canal", value: "\(st.linkChannel) (\(bandText(st.linkChannel)), 20 MHz)")
+                    LabeledContent(L("Security"), value: L("WPA2 Personal (AES-CCMP)"))
+                    LabeledContent(L("Channel"), value: L("%d (%@, 20 MHz)", st.linkChannel, bandText(st.linkChannel)))
                     if let rssi = net?.rssi, rssi > -100 {
-                        LabeledContent("Signal", value: "\(rssi) dBm")
+                        LabeledContent(L("Signal"), value: L("%d dBm", rssi))
                     }
-                    LabeledContent("Débit maximal", value: "54 Mb/s")
-                    LabeledContent("Borne (BSSID)", value: st.linkBSSID)
+                    LabeledContent(L("Maximum rate"), value: L("54 Mb/s"))
+                    LabeledContent(L("Access point (BSSID)"), value: st.linkBSSID)
                 }
                 Section("TCP/IP") {
-                    LabeledContent("Adresse IP", value: model.ipAddress ?? "En attente (DHCP)…")
-                    LabeledContent("Interface", value: st.bsdName ?? "—")
-                    LabeledContent("Adresse MAC", value: st.macAddress)
+                    LabeledContent(L("IP address"), value: model.ipAddress ?? L("Waiting for DHCP…"))
+                    LabeledContent(L("Interface"), value: st.bsdName ?? "—")
+                    LabeledContent(L("MAC address"), value: st.macAddress)
                 }
-                Section("Trafic") {
-                    LabeledContent("Paquets envoyés", value: "\(st.dataTX)")
-                    LabeledContent("Paquets reçus", value: "\(st.dataRX)")
-                    LabeledContent("Paquets perdus", value: "\(st.dataDropped)")
-                    LabeledContent("Clé de groupe renouvelée", value: "\(st.gtkRekeys) fois")
+                Section(L("Traffic")) {
+                    LabeledContent(L("Packets sent"), value: "\(st.dataTX)")
+                    LabeledContent(L("Packets received"), value: "\(st.dataRX)")
+                    LabeledContent(L("Packets lost"), value: "\(st.dataDropped)")
+                    LabeledContent(L("Group key renewals"), value: "\(st.gtkRekeys)")
                 }
             }
             .formStyle(.grouped)
@@ -338,18 +334,18 @@ struct DetailsView: View {
 
             HStack {
                 if let ssid = net?.ssid, model.knownSSIDs.contains(ssid) {
-                    Button("Oublier ce réseau…") {
+                    Button(L("Forget This Network…")) {
                         model.forget(ssid)
                         model.disconnect()
                         isPresented = false
                     }
                 }
                 Spacer()
-                Button("Se déconnecter") {
+                Button(L("Disconnect")) {
                     model.disconnect()
                     isPresented = false
                 }
-                Button("OK") { isPresented = false }
+                Button(L("OK")) { isPresented = false }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(20)

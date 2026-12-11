@@ -109,12 +109,16 @@ app: $(BUILD)/RTLWiFi.stamp
 
 APP_SRCS := $(wildcard app/RTLWiFi/*.swift)
 
-$(BUILD)/RTLWiFi.stamp: $(APP_SRCS) app/RTLWiFi/Info.plist
+APP_STRINGS := $(wildcard app/RTLWiFi/Resources/*.lproj/Localizable.strings)
+
+$(BUILD)/RTLWiFi.stamp: $(APP_SRCS) $(APP_STRINGS) app/RTLWiFi/Info.plist
 	@mkdir -p "$(APP)/Contents/MacOS"
 	xcrun swiftc -O -swift-version 5 -target x86_64-apple-macos13.0 \
 		$(APP_SRCS) -o "$(APP)/Contents/MacOS/RTLWiFi"
 	sed 's/@VERSION@/$(VERSION)/g' app/RTLWiFi/Info.plist > "$(APP)/Contents/Info.plist"
 	plutil -lint "$(APP)/Contents/Info.plist"
+	rm -rf "$(APP)/Contents/Resources" && mkdir -p "$(APP)/Contents/Resources"
+	cp -R app/RTLWiFi/Resources/*.lproj "$(APP)/Contents/Resources/"
 	codesign --force --sign - "$(APP)"
 	@touch $@
 

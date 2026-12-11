@@ -15,16 +15,15 @@ enum Prompts {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.icon = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
-        a.messageText = retry ? "Saisis à nouveau le mot de passe de « \(ssid) »"
-                              : "Le réseau Wi-Fi « \(ssid) » nécessite un mot de passe WPA2."
-        a.informativeText = "Le mot de passe reste sur ce Mac : seule la clé WPA2 qui en est "
-            + "dérivée est transmise au pilote."
-        a.addButton(withTitle: "Se connecter")
-        a.addButton(withTitle: "Annuler")
+        a.messageText = retry ? L("Enter the password for “%@” again", ssid)
+                              : L("The Wi-Fi network “%@” requires a WPA2 password.", ssid)
+        a.informativeText = L("Your password stays on this Mac: only the WPA2 key derived from it is sent to the driver.")
+        a.addButton(withTitle: L("Join"))
+        a.addButton(withTitle: L("Cancel"))
 
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 290, height: 24))
-        field.placeholderString = "Mot de passe"
-        let remember = NSButton(checkboxWithTitle: "Mémoriser ce réseau", target: nil, action: nil)
+        field.placeholderString = L("Password")
+        let remember = NSButton(checkboxWithTitle: L("Remember this network"), target: nil, action: nil)
         remember.state = .on
         remember.frame = NSRect(x: 0, y: 0, width: 290, height: 20)
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 290, height: 56))
@@ -37,7 +36,7 @@ enum Prompts {
         let pw = field.stringValue
         field.stringValue = ""
         guard (8...63).contains(pw.utf8.count) else {
-            alert("Mot de passe invalide", "Un mot de passe WPA2 fait de 8 à 63 caractères.")
+            alert(L("Invalid password"), L("A WPA2 password is 8 to 63 characters long."))
             return nil
         }
         return (pw, remember.state == .on)
@@ -48,12 +47,11 @@ enum Prompts {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.alertStyle = .warning
-        a.messageText = "Impossible de rejoindre « \(ssid) »"
-        a.informativeText = reason.isEmpty ? "La box n'a pas accepté la connexion."
-            : "\(reason.prefix(1).uppercased() + reason.dropFirst()).\n\n"
-            + "Si le mot de passe est faux, la box coupe en général pendant l'échange de clés."
-        a.addButton(withTitle: "Ressaisir le mot de passe")
-        a.addButton(withTitle: "Fermer")
+        a.messageText = L("Could not join “%@”", ssid)
+        a.informativeText = reason.isEmpty ? L("The router did not accept the connection.")
+            : L("%@.\n\nIf the password is wrong, the router usually disconnects during the key exchange.", reason)
+        a.addButton(withTitle: L("Enter Password Again"))
+        a.addButton(withTitle: L("Close"))
         return a.runModal() == .alertFirstButtonReturn
     }
 

@@ -3,7 +3,17 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>fr</string>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>fr</string>
+		<string>es</string>
+		<string>it</string>
+		<string>de</string>
+		<string>pt</string>
+		<string>nl</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>RTLWiFi</string>
 	<key>CFBundleIdentifier</key>

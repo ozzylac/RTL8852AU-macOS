@@ -65,11 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .absent: name = "wifi.slash"; dim = true
         case .off, .idle: name = "wifi.slash"
         }
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: "Wi-Fi TX20U Plus")
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: L("Wi-Fi"))
         img?.isTemplate = true
         statusItem.button?.image = img
         statusItem.button?.appearsDisabled = dim
-        statusItem.button?.toolTip = "Wi-Fi TX20U Plus : " + model.summaryText
+        statusItem.button?.toolTip = L("Wi-Fi (TX20U Plus): %@", model.summaryText)
     }
 
     // MARK: Menu
@@ -86,32 +86,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let st = model.status
         if model.wifiEnabled && st.present && st.ready {
             if let net = model.connectedNetwork {
-                menu.addItem(section("Réseau actuel"))
+                menu.addItem(section(L("Current Network")))
                 menu.addItem(networkItem(net, connected: true))
                 menu.addItem(.separator())
             }
             let known = model.knownNetworksInRange
             if !known.isEmpty {
-                menu.addItem(section("Réseaux connus"))
+                menu.addItem(section(L("Known Networks")))
                 known.forEach { menu.addItem(networkItem($0, connected: false)) }
                 menu.addItem(.separator())
             }
-            menu.addItem(section(st.scanning ? "Autres réseaux (recherche…)" : "Autres réseaux"))
+            menu.addItem(section(st.scanning ? L("Other Networks (searching…)") : L("Other Networks")))
             let others = model.otherNetworks.prefix(15)
             if others.isEmpty {
-                menu.addItem(disabled("Aucun réseau"))
+                menu.addItem(disabled(L("No networks")))
             }
             others.forEach { menu.addItem(networkItem($0, connected: false)) }
             if st.link == .connected || st.link.inProgress {
                 menu.addItem(.separator())
-                menu.addItem(item("Se déconnecter", #selector(disconnect)))
+                menu.addItem(item(L("Disconnect"), #selector(disconnect)))
             }
             menu.addItem(.separator())
         }
 
-        menu.addItem(item("Réglages Wi-Fi…", #selector(openSettings), key: ","))
+        menu.addItem(item(L("Wi-Fi Settings…"), #selector(openSettings), key: ","))
         menu.addItem(.separator())
-        menu.addItem(item("Quitter RTL Wi-Fi", #selector(quit), key: "q"))
+        menu.addItem(item(L("Quit RTL Wi-Fi"), #selector(quit), key: "q"))
     }
 
     private func section(_ title: String) -> NSMenuItem {
@@ -139,8 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         i.isEnabled = net.security == .wpa2Personal
         let level = max(0.05, min(1, Double(net.rssi + 90) / 40))
         i.image = NSImage(systemSymbolName: "wifi", variableValue: level, accessibilityDescription: nil)
-        i.toolTip = "\(net.rssi) dBm · canal \(net.channel) · \(net.channel > 14 ? "5" : "2,4") GHz"
-            + (net.security == .wpa2Personal ? "" : " · sécurité non prise en charge")
+        i.toolTip = L("%d dBm · channel %d · %@", net.rssi, net.channel, bandText(net.channel))
+            + (net.security == .wpa2Personal ? "" : " · " + L("security not supported"))
         if connected { i.state = .on }
         return i
     }
@@ -161,17 +161,18 @@ final class MenuHeaderView: NSView {
 
     init(model: WiFiModel) {
         self.model = model
-        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 44))
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 46))
 
-        let title = NSTextField(labelWithString: "Wi-Fi")
+        let title = NSTextField(labelWithString: L("Wi-Fi"))
         title.font = .boldSystemFont(ofSize: 13)
         let sub = NSTextField(labelWithString: model.summaryText)
         sub.font = .systemFont(ofSize: 11)
         sub.textColor = .secondaryLabelColor
         sub.lineBreakMode = .byTruncatingTail
 
+        // Interrupteur de taille normale, bleu une fois activé (comme AirDrop)
         toggle.state = model.wifiEnabled ? .on : .off
-        toggle.controlSize = .small
+        toggle.controlSize = .regular
         toggle.target = self
         toggle.action = #selector(toggled)
 

@@ -71,17 +71,20 @@ final class WiFiModel: ObservableObject {
         set { objectWillChange.send(); defaults.set(newValue, forKey: "lastSSID") }
     }
 
+    private lazy var loginEnabled = SMAppService.mainApp.status == .enabled
+
     var launchAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
+        get { loginEnabled }
         set {
             objectWillChange.send()
+            defer { loginEnabled = SMAppService.mainApp.status == .enabled }
             do {
                 if newValue { try SMAppService.mainApp.register() }
                 else { try SMAppService.mainApp.unregister() }
             } catch {
-                Prompts.alert("Réglage impossible",
-                              "macOS a refusé : \(error.localizedDescription)\n"
-                              + "Vérifie Réglages Système > Général > Ouverture.")
+                Prompts.alert(L("Could not change this setting"),
+                              L("macOS refused: %@\nCheck System Settings > General > Login Items.",
+                                error.localizedDescription))
             }
         }
     }
@@ -124,17 +127,17 @@ final class WiFiModel: ObservableObject {
 
     var summaryText: String {
         switch summary {
-        case .off: return "Wi-Fi désactivé"
-        case .absent: return "Clé Wi-Fi absente"
-        case .starting: return "Démarrage de la clé…"
-        case .connected: return "Connecté à « \(status.linkSSID) »"
+        case .off: return L("Wi-Fi Off")
+        case .absent: return L("Wi-Fi adapter not found")
+        case .starting: return L("Starting the adapter…")
+        case .connected: return L("Connected to “%@”", status.linkSSID)
         case .connecting:
-            if let s = connectingSSID { return "Connexion à « \(s) »…" }
+            if let s = connectingSSID { return L("Connecting to “%@”…", s) }
             return status.link.label
         case .failed:
             return status.linkErrorName.isEmpty ? status.link.label
-                : "Échec : \(status.linkErrorName)"
-        case .idle: return "Non connecté"
+                : L("Failed: %@", status.linkErrorName)
+        case .idle: return L("Not connected")
         }
     }
 
@@ -264,13 +267,13 @@ final class WiFiModel: ObservableObject {
             pendingSince = Date()
             if !typed { lastSSID = ssid }
         case kIOReturnNotPrivileged:
-            Prompts.alert("Accès refusé", "Seul un compte administrateur peut changer de réseau Wi-Fi.")
+            Prompts.alert(L("Access denied"), L("Only an administrator account can change the Wi-Fi network."))
         case kIOReturnNotReady:
-            Prompts.alert("La clé n'est pas encore prête", "Réessaie dans quelques secondes.")
+            Prompts.alert(L("The adapter is not ready yet"), L("Try again in a few seconds."))
         case kIOReturnNoDevice:
-            Prompts.alert("Clé Wi-Fi absente", "Branche la clé TP-Link Archer TX20U Plus.")
+            Prompts.alert(L("Wi-Fi adapter not found"), L("Plug in the TP-Link Archer TX20U Plus adapter."))
         default:
-            Prompts.alert("Connexion impossible", String(format: "Erreur du pilote : 0x%x", kr))
+            Prompts.alert(L("Could not connect"), L("Driver error: 0x%x", kr))
         }
         refresh()
     }
@@ -284,7 +287,7 @@ final class WiFiModel: ObservableObject {
 
     func scan() {
         if Kext.scan() == kIOReturnNotPrivileged {
-            Prompts.alert("Accès refusé", "Seul un compte administrateur peut lancer une recherche.")
+            Prompts.alert(L("Access denied"), L("Only an administrator account can search for networks."))
         }
         refresh()
     }

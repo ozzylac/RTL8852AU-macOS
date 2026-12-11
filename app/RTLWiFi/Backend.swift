@@ -20,6 +20,13 @@ import CommonCrypto
 import IOKit
 import Security
 
+/// Texte traduit (fichiers <langue>.lproj/Localizable.strings). La clé est
+/// le texte anglais ; les arguments suivent la syntaxe de String(format:).
+func L(_ key: String, _ args: CVarArg...) -> String {
+    let fmt = Bundle.main.localizedString(forKey: key, value: key, table: nil)
+    return args.isEmpty ? fmt : String(format: fmt, locale: Locale.current, arguments: args)
+}
+
 // MARK: - Kext
 
 enum LinkState: Int {
@@ -29,16 +36,38 @@ enum LinkState: Int {
 
     var label: String {
         switch self {
-        case .idle: return "Non connecté"
-        case .search: return "Recherche du réseau…"
-        case .prepare: return "Préparation…"
-        case .auth: return "Authentification…"
-        case .assoc: return "Association…"
-        case .handshake: return "Échange de clés…"
-        case .connected: return "Connecté"
-        case .failed: return "Échec de la connexion"
-        case .disconnected: return "Déconnecté par la box"
+        case .idle: return L("Not connected")
+        case .search: return L("Looking for the network…")
+        case .prepare: return L("Preparing…")
+        case .auth: return L("Authenticating…")
+        case .assoc: return L("Associating…")
+        case .handshake: return L("Exchanging keys…")
+        case .connected: return L("Connected")
+        case .failed: return L("Connection failed")
+        case .disconnected: return L("Disconnected by the router")
         }
+    }
+}
+
+/// Raison d'un échec (enum rtw_macos_link_error du kext).
+func linkErrorText(_ code: Int) -> String {
+    switch code {
+    case 0: return ""
+    case 1: return L("Network not found")
+    case 2: return L("Security not supported (WPA2-Personal only)")
+    case 3: return L("Internal driver error")
+    case 4: return L("Could not send")
+    case 5: return L("No answer to authentication")
+    case 6: return L("Authentication refused")
+    case 7: return L("No answer to association")
+    case 8: return L("Association refused")
+    case 9: return L("Key exchange: the router does not answer")
+    case 10: return L("Wrong password")
+    case 11: return L("Unreadable group key")
+    case 12: return L("Could not install the keys")
+    case 13: return L("Disconnected by the router")
+    case 14: return L("Interrupted")
+    default: return L("Unknown error (%d)", code)
     }
 }
 
@@ -96,7 +125,7 @@ enum Kext {
         st.ready = num("RTL Core Step") == 6 && num("RTL Core Status") == 0
         st.link = LinkState(rawValue: num("RTL Link State") ?? 0) ?? .idle
         st.linkError = num("RTL Link Error") ?? 0
-        st.linkErrorName = d["RTL Link Error Name"] as? String ?? ""
+        st.linkErrorName = linkErrorText(st.linkError)
         st.linkSSID = d["RTL Link SSID"] as? String ?? ""
         st.linkBSSID = d["RTL Link BSSID"] as? String ?? ""
         st.linkChannel = num("RTL Link Channel") ?? 0
