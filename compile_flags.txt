@@ -1,0 +1,14 @@
+-xc++
+-std=gnu++17
+--target=x86_64-apple-macos10.15
+-nostdinc
+-nostdinc++
+-IMacKernelSDK/Headers
+-DKERNEL
+-DKERNEL_PRIVATE
+-DDRIVER_PRIVATE
+-DAPPLE
+-DNeXT
+-fapple-kext
+-mkernel
+-DMODULE_VERSION="0.0.1"
