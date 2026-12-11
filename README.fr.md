@@ -233,3 +233,7 @@ Après un plantage, les rapports de panique du noyau sont dans
 
 - Pilote Linux d'origine et code PHL/HAL : Realtek (GPL-2.0).
 - En-têtes du noyau : [MacKernelSDK](https://github.com/acidanthera/MacKernelSDK) (acidanthera).
+
+---
+
+<p align="center">Réalisé par <a href="https://github.com/ozzylac">ozzylac</a> · version 0.0.1</p>
