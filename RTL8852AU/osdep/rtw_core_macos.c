@@ -90,6 +90,7 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 	const u8 *ssid = (const u8 *)"";
 	u8 ssid_len = 0;
 	u8 channel = rx_channel;
+	bool ch_from_ie = false;
 	u16 cap;
 	struct bss_ies ies;
 
@@ -114,7 +115,11 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 			if (k == ssid_len)
 				ssid_len = 0;
 		} else if (ie[0] == 3 && ie[1] == 1) {
-			channel = ie[2];
+			channel = ie[2];		/* DS Parameter Set (2,4 GHz) */
+			ch_from_ie = true;
+		} else if (ie[0] == 61 && ie[1] >= 1 && !ch_from_ie) {
+			channel = ie[2];		/* HT Operation : canal primaire */
+			ch_from_ie = true;
 		} else if (ie[0] == 1 || ie[0] == 50) {
 			/* débits pris en charge, puis débits étendus */
 			u8 k;
@@ -128,6 +133,10 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 		ie += ie[1] + 2u;
 	}
 
+	/* Sans canal dans les éléments (5 GHz sans HT), on ne se fie au canal
+	 * d'écoute que pendant un scan. */
+	if (!ch_from_ie && core->scan_state != RTW_MACOS_SCAN_RUNNING)
+		channel = 0;
 	core->beacons++;
 	bss_update(core, frame + 16, ssid, ssid_len, channel, rssi_dbm, cap, &ies);
 }

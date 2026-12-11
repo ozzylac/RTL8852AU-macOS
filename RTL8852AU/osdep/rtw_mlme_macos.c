@@ -391,7 +391,7 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 
 		if (b->ssid_len != ssid_len || memcmp(b->ssid, ssid, ssid_len) != 0)
 			continue;
-		if (b->rsn_len == 0 || b->rates_len == 0)
+		if (b->rsn_len == 0 || b->rates_len == 0 || b->channel == 0)
 			continue;
 		if (rssi > best) {
 			best = rssi;

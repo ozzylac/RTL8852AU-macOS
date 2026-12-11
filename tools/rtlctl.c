@@ -5,6 +5,7 @@
 //  Pilote le kext depuis le Terminal :
 //
 //    sudo rtlctl connect "Nom du réseau"   (demande le mot de passe)
+//    pbpaste | sudo rtlctl connect "Nom du réseau" -   (presse-papiers)
 //    sudo rtlctl disconnect
 //    rtlctl status
 //    rtlctl scan                            (réseaux vus au dernier scan)
@@ -20,6 +21,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <readpassphrase.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,7 +108,7 @@ static int send_props(io_service_t s, CFDictionaryRef d)
 	return 0;
 }
 
-static int cmd_connect(io_service_t s, const char *ssid)
+static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 {
 	char pass[128];
 	uint8_t pmk[32];
@@ -117,8 +119,15 @@ static int cmd_connect(io_service_t s, const char *ssid)
 		fprintf(stderr, "Nom de réseau invalide (1 à 32 octets).\n");
 		return 1;
 	}
-	if (readpassphrase("Mot de passe Wi-Fi : ", pass, sizeof(pass),
-			   RPP_REQUIRE_TTY) == NULL) {
+	if (from_stdin) {
+		/* ex. : pbpaste | sudo rtlctl connect "SSID" - */
+		if (fgets(pass, sizeof(pass), stdin) == NULL) {
+			fprintf(stderr, "Aucun mot de passe sur l'entrée standard.\n");
+			return 1;
+		}
+		pass[strcspn(pass, "\r\n")] = '\0';
+	} else if (readpassphrase("Mot de passe Wi-Fi : ", pass, sizeof(pass),
+				  RPP_REQUIRE_TTY) == NULL) {
 		fprintf(stderr, "Lecture du mot de passe impossible.\n");
 		return 1;
 	}
@@ -217,6 +226,7 @@ static void usage(void)
 	fprintf(stderr,
 		"Usage :\n"
 		"  sudo rtlctl connect \"Nom du réseau\"\n"
+		"  pbpaste | sudo rtlctl connect \"Nom du réseau\" -\n"
 		"  sudo rtlctl disconnect\n"
 		"  rtlctl status\n"
 		"  rtlctl scan\n");
@@ -236,7 +246,10 @@ int main(int argc, char **argv)
 		return 1;
 
 	if (strcmp(argv[1], "connect") == 0 && argc == 3)
-		rc = cmd_connect(s, argv[2]);
+		rc = cmd_connect(s, argv[2], false);
+	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
+		 strcmp(argv[3], "-") == 0)
+		rc = cmd_connect(s, argv[2], true);
 	else if (strcmp(argv[1], "disconnect") == 0)
 		rc = cmd_disconnect(s);
 	else if (strcmp(argv[1], "status") == 0) {
