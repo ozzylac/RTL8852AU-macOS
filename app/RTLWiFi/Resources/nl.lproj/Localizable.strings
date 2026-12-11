@@ -48,10 +48,6 @@
 "Search" = "Zoek";
 "Search for networks in range" = "Zoek naar netwerken binnen bereik";
 "Searching is only possible while disconnected." = "Zoeken kan alleen zonder verbinding.";
-"Automatically join known networks" = "Automatisch verbinden met bekende netwerken";
-"At startup, or if the router drops the connection, the Mac reconnects by itself." = "Bij het opstarten, of als de router de verbinding verbreekt, maakt de Mac zelf opnieuw verbinding.";
-"Open at login" = "Open bij inloggen";
-"Required to connect automatically when the Mac starts." = "Nodig om automatisch verbinding te maken bij het opstarten van de Mac.";
 "Hardware" = "Hardware";
 "Adapter" = "Adapter";
 "Adapter status" = "Adapterstatus";
@@ -108,3 +104,5 @@
 "Quit RTL Wi-Fi" = "Stop RTL Wi-Fi";
 "%d dBm · channel %d · %@" = "%d dBm · kanaal %d · %@";
 "security not supported" = "beveiliging niet ondersteund";
+"Reconnect automatically" = "Automatisch opnieuw verbinden";
+"Launch when the Mac starts" = "Openen bij opstarten van de Mac";

@@ -48,10 +48,6 @@
 "Search" = "Cerca";
 "Search for networks in range" = "Cerca le reti nelle vicinanze";
 "Searching is only possible while disconnected." = "La ricerca è possibile solo da disconnessi.";
-"Automatically join known networks" = "Connetti automaticamente alle reti conosciute";
-"At startup, or if the router drops the connection, the Mac reconnects by itself." = "All’avvio, o se il router interrompe la connessione, il Mac si riconnette da solo.";
-"Open at login" = "Apri al login";
-"Required to connect automatically when the Mac starts." = "Necessario per connettersi automaticamente all’avvio del Mac.";
 "Hardware" = "Hardware";
 "Adapter" = "Adattatore";
 "Adapter status" = "Stato dell'adattatore";
@@ -108,3 +104,5 @@
 "Quit RTL Wi-Fi" = "Esci da RTL Wi-Fi";
 "%d dBm · channel %d · %@" = "%d dBm · canale %d · %@";
 "security not supported" = "sicurezza non supportata";
+"Reconnect automatically" = "Riconnessione automatica";
+"Launch when the Mac starts" = "Apri all'avvio del Mac";
