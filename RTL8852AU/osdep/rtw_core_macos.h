@@ -52,7 +52,18 @@ struct rtw_macos_bss {
 	uint8_t rates[12];          /* elements 1 and 50, raw values */
 	uint8_t rsn_len;            /* full element 48 (id + length + body) */
 	uint8_t rsn[RTW_MACOS_RSN_MAX];
+	uint8_t flags;              /* RTW_MACOS_BSS_* */
+	uint8_t ht_cap[26];         /* element 45 body */
+	uint8_t ht_op[22];          /* element 61 body */
+	uint8_t vht_cap[12];        /* element 191 body */
+	uint8_t vht_op[5];          /* element 192 body */
 };
+
+#define RTW_MACOS_BSS_HT     0x01
+#define RTW_MACOS_BSS_HTOP   0x02
+#define RTW_MACOS_BSS_VHT    0x04
+#define RTW_MACOS_BSS_VHTOP  0x08
+#define RTW_MACOS_BSS_WMM    0x10
 
 /* Step 5: connection state */
 enum rtw_macos_link_state {
@@ -110,7 +121,7 @@ struct rtw_macos_core {
 	uint32_t bss_num;
 	struct rtw_macos_bss bss[RTW_MACOS_MAX_BSS];
 
-	/* --- Connexion (rtw_mlme_macos.c) --- */
+	/* --- Connection (rtw_mlme_macos.c) --- */
 	volatile uint32_t link_state;
 	volatile uint32_t link_error;
 	volatile uint16_t link_status;  /* 802.11 status or reason code */
@@ -152,13 +163,29 @@ struct rtw_macos_core {
 	// An EAPOL frame from the AP is waiting for rtw_macos_core_service().
 	void (*key_fn)(void *ctx);
 	void *cb_ctx;
-	uint8_t gkey_rx[RTW_MACOS_FRAME_MAX];   /* sous bss_lock */
+	uint8_t gkey_rx[RTW_MACOS_FRAME_MAX];   /* under bss_lock */
 	uint32_t gkey_rx_len;
 	uint32_t data_tx;
 	uint32_t data_tx_drop;
 	uint32_t data_rx;
 	uint32_t data_rx_drop;
 	uint32_t gtk_rekeys;
+
+	/* --- 802.11n/ac --- */
+	uint8_t link_qos;               /* WMM: QoS data frames */
+	uint8_t link_ht;
+	uint8_t link_vht;
+	uint8_t link_bw;                /* 0 = 20, 1 = 40, 2 = 80 MHz */
+	uint8_t link_nss;               /* spatial streams toward the AP */
+	uint8_t link_sgi;
+	uint16_t tx_seq_qos;            /* sequence numbers of TID 0 */
+	uint8_t tx_agg;                 /* TX A-MPDU accepted by the AP (TID 0) */
+	uint8_t tx_agg_density;
+	uint16_t rx_ba_tids;            /* RX block-ack sessions, one bit per TID */
+	uint16_t rx_delba_tids;         /* sessions to stop (service thread) */
+	uint8_t addba_rx[16];           /* pending ADDBA request body, under bss_lock */
+	uint8_t addba_rx_len;
+	uint32_t rx_amsdu;              /* A-MSDU frames received */
 };
 
 // drv_priv: the struct rtw_macos_dev passed to the PHL. Blocking.
@@ -192,6 +219,11 @@ int rtw_macos_bss_security(const struct rtw_macos_bss *b);
 // encrypted by the chip. 0 if accepted, -1 if dropped.
 int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const uint8_t *eth,
                           uint32_t len);
+// Nominal maximum rate of the current link in Mb/s, 0 if not connected.
+uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core);
+// "802.11ac", "802.11n" or "802.11a/g".
+const char *rtw_macos_core_link_mode(struct rtw_macos_core *core);
+
 // Handles EAPOL messages received once connected (new group key).
 // Blocking: from a thread, after key_fn.
 void rtw_macos_core_service(struct rtw_macos_core *core);

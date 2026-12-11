@@ -304,11 +304,11 @@ void RTL8852AU::powerOn()
 static const char *linkStateName(uint32_t st)
 {
     switch (st) {
-        case RTW_MACOS_LINK_IDLE:         return "inactif";
-        case RTW_MACOS_LINK_SEARCH:       return "recherche";
+        case RTW_MACOS_LINK_IDLE:         return "idle";
+        case RTW_MACOS_LINK_SEARCH:       return "searching";
         case RTW_MACOS_LINK_PREPARE:      return "preparing";
-        case RTW_MACOS_LINK_AUTH:         return "authentification";
-        case RTW_MACOS_LINK_ASSOC:        return "association";
+        case RTW_MACOS_LINK_AUTH:         return "authenticating";
+        case RTW_MACOS_LINK_ASSOC:        return "associating";
         case RTW_MACOS_LINK_HANDSHAKE:    return "key exchange";
         case RTW_MACOS_LINK_CONNECTED:    return "connected";
         case RTW_MACOS_LINK_FAILED:       return "failed";
@@ -320,10 +320,10 @@ static const char *linkStateName(uint32_t st)
 static const char *linkErrorName(uint32_t err)
 {
     switch (err) {
-        case RTW_MACOS_LERR_NONE:           return "aucune";
+        case RTW_MACOS_LERR_NONE:           return "none";
         case RTW_MACOS_LERR_NOT_FOUND:      return "network not found";
         case RTW_MACOS_LERR_UNSUPPORTED:    return "unsupported security (WPA2-PSK/CCMP only)";
-        case RTW_MACOS_LERR_PHL:            return "erreur interne Realtek";
+        case RTW_MACOS_LERR_PHL:            return "internal Realtek error";
         case RTW_MACOS_LERR_TX:             return "could not send";
         case RTW_MACOS_LERR_AUTH_TIMEOUT:   return "no authentication response";
         case RTW_MACOS_LERR_AUTH_REFUSED:   return "authentication refused";
@@ -334,7 +334,7 @@ static const char *linkErrorName(uint32_t err)
         case RTW_MACOS_LERR_BAD_KEYDATA:    return "unreadable group key";
         case RTW_MACOS_LERR_KEY_INSTALL:    return "could not install the keys";
         case RTW_MACOS_LERR_DEAUTH:         return "disconnected by the AP";
-        case RTW_MACOS_LERR_ABORTED:        return "interrompu";
+        case RTW_MACOS_LERR_ABORTED:        return "interrupted";
         default:                            return "?";
     }
 }
@@ -495,6 +495,13 @@ void RTL8852AU::publishLink()
     setProperty("RTL Data RX", core.data_rx, 32);
     setProperty("RTL Data RX Dropped", core.data_rx_drop, 32);
     setProperty("RTL GTK Rekeys", core.gtk_rekeys, 32);
+    setProperty("RTL Link Mode", rtw_macos_core_link_mode(&core));
+    setProperty("RTL Link Rate", rtw_macos_core_link_rate(&core), 32);
+    setProperty("RTL Link Width", 20u << core.link_bw, 32);
+    setProperty("RTL Link Streams", core.link_nss, 8);
+    setProperty("RTL TX Aggregation", static_cast<bool>(core.tx_agg));
+    setProperty("RTL RX BA Sessions", core.rx_ba_tids, 16);
+    setProperty("RTL RX AMSDU", core.rx_amsdu, 32);
     setProperty("RTL Net Enabled", static_cast<bool>(netEnabled));
     if (netif != nullptr) {
         OSObject *bsd = netif->getProperty("BSD Name");
@@ -505,7 +512,7 @@ void RTL8852AU::publishLink()
 
 // --- Step 6: Ethernet interface ---------------------------------------------------
 
-static const uint32_t kLinkSpeed = 54 * 1000 * 1000;   // 802.11a/g, 20 MHz
+static const uint32_t kLinkSpeed = 54 * 1000 * 1000;   // medium default; real rate below
 
 bool RTL8852AU::createWorkLoop()
 {
@@ -571,11 +578,14 @@ void RTL8852AU::updateLinkStatus()
     if (netif == nullptr || up == linkUp)
         return;
     linkUp = up;
-    if (up)
-        setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, medium, kLinkSpeed);
-    else
+    if (up) {
+        uint64_t speed = (uint64_t)rtw_macos_core_link_rate(&core) * 1000 * 1000;
+        setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, medium,
+                      speed != 0 ? speed : kLinkSpeed);
+    } else {
         setLinkStatus(kIONetworkLinkValid, nullptr, 0);
-    LOG("lien %s", up ? "actif" : "inactif");
+    }
+    LOG("link %s", up ? "up" : "down");
 }
 
 IOReturn RTL8852AU::enable(IONetworkInterface *ifn)

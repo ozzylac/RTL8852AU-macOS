@@ -52,6 +52,9 @@ int random_buf(void *buf, size_t buflen);
 
 static u32 g_link_flags;
 
+struct rtw_macos_core;
+static void rx_block_ack(struct rtw_macos_core *core, const u8 *f, u32 len);
+
 enum frame_kind { FRAME_MGMT, FRAME_EAPOL };
 
 static const u8 rsn_oui[3] = { 0x00, 0x0f, 0xac };
@@ -67,7 +70,7 @@ enum tx_kind {
 	TX_SEC,		/* encrypted data */
 };
 
-/* --- Outils ---------------------------------------------------------------------- */
+/* --- Helpers --------------------------------------------------------------------- */
 
 static u16 get_le16(const u8 *p) { return (u16)(p[0] | (p[1] << 8)); }
 static u16 get_be16(const u8 *p) { return (u16)((p[0] << 8) | p[1]); }
@@ -77,6 +80,76 @@ static void put_be16(u8 *p, u16 v) { p[0] = v >> 8; p[1] = v & 0xff; }
 static bool is_5g(struct rtw_macos_core *core)
 {
 	return core->link_bss.channel > 14;
+}
+
+/* 802.11n/ac: what both sides support. HT needs WMM (QoS data). 40 and
+ * 80 MHz only on 5 GHz; 2.4 GHz stays at 20 MHz like most clients. */
+static void link_pick_mode(struct rtw_macos_core *core, enum chan_offset *off)
+{
+	struct rtw_macos_bss *b = &core->link_bss;
+	u16 ht_info = (u16)(b->ht_cap[0] | (b->ht_cap[1] << 8));
+
+	core->link_qos = (b->flags & RTW_MACOS_BSS_WMM) ? 1 : 0;
+	core->link_ht = (core->link_qos && (b->flags & RTW_MACOS_BSS_HT)) ? 1 : 0;
+	core->link_vht = (core->link_ht && is_5g(core) &&
+			  (b->flags & RTW_MACOS_BSS_VHT)) ? 1 : 0;
+	core->link_bw = CHANNEL_WIDTH_20;
+	core->link_nss = 1;
+	core->link_sgi = 0;
+	*off = CHAN_OFFSET_NO_EXT;
+	if (!core->link_ht)
+		return;
+
+	core->link_nss = b->ht_cap[4] ? 2 : 1;	/* AP RX MCS 8-15 */
+	if (is_5g(core) && (b->flags & RTW_MACOS_BSS_HTOP) &&
+	    (ht_info & 0x0002) && (b->ht_op[1] & 0x04)) {
+		u8 sec = b->ht_op[1] & 0x03;
+
+		if (sec == 1 || sec == 3) {
+			core->link_bw = CHANNEL_WIDTH_40;
+			*off = sec == 1 ? CHAN_OFFSET_UPPER : CHAN_OFFSET_LOWER;
+		}
+	}
+	if (core->link_bw == CHANNEL_WIDTH_40 && core->link_vht &&
+	    (b->flags & RTW_MACOS_BSS_VHTOP) && b->vht_op[0] >= 1)
+		core->link_bw = CHANNEL_WIDTH_80;
+	if (core->link_bw == CHANNEL_WIDTH_80)
+		core->link_sgi = (b->vht_cap[0] & 0x20) ? 1 : 0;
+	else if (core->link_bw == CHANNEL_WIDTH_40)
+		core->link_sgi = (ht_info & 0x0040) ? 1 : 0;
+	else
+		core->link_sgi = (ht_info & 0x0020) ? 1 : 0;
+}
+
+uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core)
+{
+	/* 1 stream, long GI / short GI */
+	static const u16 ht20[2] = { 65, 72 }, ht40[2] = { 135, 150 };
+	static const u16 vht20[2] = { 78, 87 }, vht40[2] = { 180, 200 };
+	static const u16 vht80[2] = { 390, 433 };
+	u32 sgi = core->link_sgi ? 1 : 0, nss = core->link_nss ? core->link_nss : 1;
+
+	if (core->link_state != RTW_MACOS_LINK_CONNECTED)
+		return 0;
+	if (core->link_vht) {
+		if (core->link_bw == CHANNEL_WIDTH_80)
+			return vht80[sgi] * nss;
+		if (core->link_bw == CHANNEL_WIDTH_40)
+			return vht40[sgi] * nss;
+		return vht20[sgi] * nss;
+	}
+	if (core->link_ht)
+		return (core->link_bw == CHANNEL_WIDTH_40 ? ht40[sgi] : ht20[sgi]) * nss;
+	return 54;
+}
+
+const char *rtw_macos_core_link_mode(struct rtw_macos_core *core)
+{
+	if (core->link_vht)
+		return "802.11ac";
+	if (core->link_ht)
+		return "802.11n";
+	return "802.11a/g";
 }
 
 static void link_set_state(struct rtw_macos_core *core, u32 state)
@@ -171,6 +244,39 @@ static void gkey_put(struct rtw_macos_core *core, const u8 *data, u32 len)
 
 /* --- Receive (called by core_rx_process) ------------------------------------------ */
 
+/* A-MSDU subframe: DA (6) SA (6) length (2, big endian) then LLC/SNAP +
+ * type + payload, padded to 4 bytes except the last one. */
+static void rx_amsdu(struct rtw_macos_core *core, const u8 *p, u32 len)
+{
+	core->rx_amsdu++;
+	while (len >= 14 + 8) {
+		u32 sub = get_be16(p + 12);
+		const u8 *llc = p + 14;
+		u32 step;
+
+		if (sub < 8 || 14 + sub > len)
+			break;
+		if ((memcmp(llc, llc_rfc1042, 6) == 0 ||
+		     memcmp(llc, llc_bridge, 6) == 0) &&
+		    memcmp(p + 6, core->mac_addr, 6) != 0) {
+			if (llc[6] == 0x88 && llc[7] == 0x8e) {
+				core->link_eapol_rx++;
+				gkey_put(core, llc + 8, sub - 8);
+			} else if (core->rx_eth_fn != NULL) {
+				core->data_rx++;
+				core->rx_eth_fn(core->cb_ctx, p, p + 6, llc + 6, sub - 6);
+			} else {
+				core->data_rx_drop++;
+			}
+		}
+		step = (14 + sub + 3) & ~3u;
+		if (step >= len)
+			break;
+		p += step;
+		len -= step;
+	}
+}
+
 void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 {
 	u8 type, subtype;
@@ -189,10 +295,15 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 		if (memcmp(frame + 4, core->mac_addr, 6) != 0)
 			return;
 		switch (subtype) {
-		case 11:	/* authentification */
+		case 11:	/* authentication */
 		case 1:		/* association response */
 		case 3:		/* reassociation response */
 			mbox_put(core, FRAME_MGMT, frame, len);
+			break;
+		case 13:	/* action */
+			if (len >= 26 && frame[24] == 3 &&
+			    st == RTW_MACOS_LINK_CONNECTED && core->link_ht)
+				rx_block_ack(core, frame, len);
 			break;
 		case 12:	/* deauthentication */
 		case 10:	/* disassociation */
@@ -237,13 +348,20 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 
 			if (len < hdr + 8 + 8 + 8)
 				return;
+			if ((subtype & 0x08) && (frame[24] & 0x80)) {
+				/* A-MSDU: several Ethernet-like subframes */
+				core->link_rx_decrypted++;
+				if (st == RTW_MACOS_LINK_CONNECTED)
+					rx_amsdu(core, frame + hdr + 8, len - hdr - 8 - 8);
+				return;
+			}
 			if (memcmp(llc, llc_rfc1042, 6) != 0 &&
 			    memcmp(llc, llc_bridge, 6) != 0)
 				return;
 			core->link_rx_decrypted++;
 			if (st != RTW_MACOS_LINK_CONNECTED)
 				return;
-			n = len - hdr - 8 - 8 - 6;	/* type + charge utile */
+			n = len - hdr - 8 - 8 - 6;	/* type + payload */
 
 			if (llc[6] == 0x88 && llc[7] == 0x8e) {
 				/* encrypted EAPOL: new group key */
@@ -300,11 +418,13 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	struct rtw_t_meta_data *md;
 	bool sec = kind == TX_SEC || kind == TX_SEC_LOW;
 	bool low = kind != TX_SEC;
+	bool qos = (frame[0] & 0x8c) == 0x88;	/* QoS data: 2 more bytes */
+	u32 hdr = qos ? 26 : 24;
 	u16 seq;
 
 	if (sta == NULL || core->phl == NULL || core->tx_lock == NULL)
 		return -1;
-	if (sec && len < 24 + 8)
+	if (len < hdr || (sec && len < hdr + 8))
 		return -1;
 
 	blk = rtw_macos_malloc(sizeof(*blk) + len);
@@ -324,7 +444,7 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	md->type = kind == TX_MGMT ? RTW_PHL_PKT_TYPE_MGNT : RTW_PHL_PKT_TYPE_DATA;
 	md->macid = sta->macid;
 	md->wdinfo_en = 1;
-	md->hdr_len = 24;
+	md->hdr_len = (u8)hdr;
 	md->hw_seq_mode = 0;
 	md->hw_aes_iv = 0;
 	md->ampdu_en = 0;
@@ -333,11 +453,22 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 					       : RTW_DATA_RATE_CCK1;
 	md->f_bw = CHANNEL_WIDTH_20;
 	md->tid = kind == TX_MGMT ? RTW_PHL_RING_CAT_MGNT : 0;
-	md->userate_sel = 1;
-	if (low)
+	if (low) {
+		/* management, EAPOL, ARP, DHCP: lowest rate, 20 MHz */
+		md->userate_sel = 1;
 		md->f_rate = is_5g(core) ? RTW_DATA_RATE_OFDM6 : RTW_DATA_RATE_CCK1;
-	else
-		md->f_rate = RTW_DATA_RATE_OFDM54;	/* automatic fallback if needed */
+	} else {
+		/* data: the firmware rate adaptation picks the rate */
+		md->userate_sel = 0;
+		md->f_rate = RTW_DATA_RATE_OFDM54;
+		md->f_bw = core->link_bw;
+		if (qos && core->tx_agg) {
+			md->ampdu_en = 1;
+			md->bk = 0;
+			md->ampdu_density = core->tx_agg_density;
+			md->max_agg_num = 0x3f;
+		}
+	}
 	md->dis_data_rate_fb = 0;
 	/* mc/bc refer to A1 (the AP): always unicast here. */
 	md->mc = 0;
@@ -355,14 +486,21 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	}
 
 	rtw_macos_mutex_lock(core->tx_lock);
-	seq = core->tx_seq;
-	core->tx_seq = (core->tx_seq + 1) & 0xfff;
+	/* TID 0 has its own sequence space: with block ack, gaps would
+	 * stall the AP's reorder buffer. */
+	if (qos) {
+		seq = core->tx_seq_qos;
+		core->tx_seq_qos = (seq + 1) & 0xfff;
+	} else {
+		seq = core->tx_seq;
+		core->tx_seq = (seq + 1) & 0xfff;
+	}
 	put_le16(frame + 22, (u16)(seq << 4));
 	md->sw_seq = seq;
 	if (sec) {
 		/* CCMP header: PN0 PN1 0 (ExtIV | keyid 0) PN2..PN5 */
 		u64 pn = ++core->tx_pn;
-		u8 *iv = frame + 24;
+		u8 *iv = frame + hdr;
 
 		frame[1] |= 0x40;		/* Protected */
 		iv[0] = (u8)pn;
@@ -419,9 +557,9 @@ static int send_deauth(struct rtw_macos_core *core, u16 reason)
 static int send_assoc(struct rtw_macos_core *core)
 {
 	struct rtw_macos_bss *b = &core->link_bss;
-	u8 f[24 + 4 + 34 + 10 + 6 + 24];
+	u8 f[24 + 4 + 34 + 10 + 6 + 24 + 28 + 14 + 9];
 	u32 n = mgmt_header(core, f, 0x00);
-	u16 cap = 0x0011 | (b->capability & 0x0420);	/* ESS, Privacy, courts */
+	u16 cap = 0x0011 | (b->capability & 0x0420);	/* ESS, Privacy, short */
 	u32 nrates = b->rates_len, n1;
 
 	put_le16(f + n, cap);
@@ -448,7 +586,127 @@ static int send_assoc(struct rtw_macos_core *core)
 	memcpy(f + n, core->rsn_ie, core->rsn_ie_len);
 	n += core->rsn_ie_len;
 
+	if (core->link_ht) {
+		/* HT Capabilities: SM power save off, short GI 20 (and 40 MHz
+		 * + short GI 40 on 5 GHz), A-MPDU up to 64 KB with no spacing,
+		 * MCS 0-15 (2 streams). No LDPC, STBC or beamforming. */
+		u16 ht = 0x000c | 0x0020;
+
+		if (is_5g(core))
+			ht |= 0x0002 | 0x0040;
+		f[n++] = 45;
+		f[n++] = 26;
+		memset(f + n, 0, 26);
+		put_le16(f + n, ht);
+		f[n + 2] = 0x03;
+		f[n + 3] = 0xff;
+		f[n + 4] = 0xff;
+		f[n + 3 + 12] = 0x01;		/* TX MCS set defined */
+		n += 26;
+	}
+	if (core->link_vht) {
+		/* VHT Capabilities: 80 MHz, short GI 80, A-MPDU exponent 7,
+		 * MCS 0-9 on 2 streams. */
+		u32 vht = 0x00000020 | (7u << 23);
+
+		f[n++] = 191;
+		f[n++] = 12;
+		f[n] = (u8)vht;
+		f[n + 1] = (u8)(vht >> 8);
+		f[n + 2] = (u8)(vht >> 16);
+		f[n + 3] = (u8)(vht >> 24);
+		put_le16(f + n + 4, 0xfffa);	/* RX MCS map */
+		put_le16(f + n + 6, 0);
+		put_le16(f + n + 8, 0xfffa);	/* TX MCS map */
+		put_le16(f + n + 10, 0);
+		n += 12;
+	}
+	if (core->link_qos) {
+		static const u8 wmm[9] = { 221, 7, 0x00, 0x50, 0xf2, 0x02, 0x00,
+					   0x01, 0x00 };
+		memcpy(f + n, wmm, sizeof(wmm));
+		n += sizeof(wmm);
+	}
+
 	return link_tx(core, f, n, TX_MGMT);
+}
+
+/* --- Block ack (IEEE 802.11-2016, 10.24) -------------------------------------- */
+
+#define BA_WINDOW	64
+
+static int send_addba_req(struct rtw_macos_core *core)
+{
+	u8 f[24 + 9];
+	u32 n = mgmt_header(core, f, 0xd0);
+
+	f[n++] = 3;			/* category: block ack */
+	f[n++] = 0;			/* ADDBA request */
+	f[n++] = 1;			/* dialog token */
+	put_le16(f + n, (u16)((1 << 1) | (0 << 2) | (BA_WINDOW << 6)));
+	put_le16(f + n + 2, 0);		/* no timeout */
+	put_le16(f + n + 4, (u16)(core->tx_seq_qos << 4));
+	n += 6;
+	return link_tx(core, f, n, TX_MGMT);
+}
+
+static int send_addba_resp(struct rtw_macos_core *core, u8 token, u16 status,
+			   u8 tid, u16 win, u16 timeout)
+{
+	u8 f[24 + 9];
+	u32 n = mgmt_header(core, f, 0xd0);
+
+	f[n++] = 3;
+	f[n++] = 1;			/* ADDBA response */
+	f[n++] = token;
+	put_le16(f + n, status);
+	put_le16(f + n + 2, (u16)((1 << 1) | ((tid & 0xf) << 2) | (win << 6)));
+	put_le16(f + n + 4, timeout);
+	n += 6;
+	return link_tx(core, f, n, TX_MGMT);
+}
+
+/* Block ack action frames from the AP. ADDBA requests need PHL calls that
+ * may block: they go to rtw_macos_core_service(). */
+static void rx_block_ack(struct rtw_macos_core *core, const u8 *f, u32 len)
+{
+	u8 action = f[25];
+
+	if (action == 0 && len >= 33) {
+		if (core->bss_lock == NULL)
+			return;
+		rtw_macos_mutex_lock(core->bss_lock);
+		memcpy(core->addba_rx, f + 26, 7);
+		core->addba_rx_len = 7;
+		rtw_macos_mutex_unlock(core->bss_lock);
+		if (core->key_fn != NULL)
+			core->key_fn(core->cb_ctx);
+	} else if (action == 1 && len >= 33) {
+		u16 status = get_le16(f + 27);
+		u16 param = get_le16(f + 29);
+
+		if (((param >> 2) & 0xf) == 0) {
+			core->tx_agg = status == 0 ? 1 : 0;
+			rtw_macos_log("block ack: TX aggregation %s (status %u, window %u)",
+				      status == 0 ? "on" : "refused", status,
+				      (param >> 6) & 0x3ff);
+		}
+	} else if (action == 2 && len >= 30) {
+		u16 param = get_le16(f + 26);
+		u8 tid = (param >> 12) & 0xf;
+
+		if (param & 0x0800) {
+			/* the AP stops sending aggregates to us */
+			if (tid < 16 && (core->rx_ba_tids & (1u << tid))) {
+				core->rx_delba_tids |= (u16)(1u << tid);
+				if (core->key_fn != NULL)
+					core->key_fn(core->cb_ctx);
+			}
+		} else if (tid == 0) {
+			core->tx_agg = 0;
+		}
+		rtw_macos_log("block ack: DELBA tid %u", tid);
+	}
 }
 
 static int send_eapol(struct rtw_macos_core *core, const u8 *eapol, u32 len)
@@ -478,7 +736,7 @@ static int send_eapol(struct rtw_macos_core *core, const u8 *eapol, u32 len)
 int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 {
 	u8 *f;
-	u32 n, plen;
+	u32 n, plen, hdr;
 	u16 type;
 	enum tx_kind kind = TX_SEC;
 	int rc;
@@ -495,19 +753,21 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 	}
 	plen = len - 14;
 
-	/* Header 24 + CCMP 8 + LLC/SNAP 8 + payload */
-	f = rtw_macos_malloc(24 + 8 + 8 + plen);
+	/* Header 24 (+ 2 for QoS) + CCMP 8 + LLC/SNAP 8 + payload */
+	hdr = core->link_qos ? 26 : 24;
+	f = rtw_macos_malloc(hdr + 8 + 8 + plen);
 	if (f == NULL) {
 		core->data_tx_drop++;
 		return -1;
 	}
-	memset(f, 0, 24 + 8);
-	f[0] = 0x08;
+	memset(f, 0, hdr + 8);
+	f[0] = core->link_qos ? 0x88 : 0x08;	/* (QoS) data */
 	f[1] = 0x01;			/* to DS */
 	memcpy(f + 4, core->link_bss.bssid, 6);	/* A1: the AP */
-	memcpy(f + 10, core->mac_addr, 6);	/* A2 : nous */
-	memcpy(f + 16, eth, 6);			/* A3 : destination */
-	n = 24 + 8;
+	memcpy(f + 10, core->mac_addr, 6);	/* A2: us */
+	memcpy(f + 16, eth, 6);			/* A3: destination */
+	/* QoS control: TID 0 (best effort), normal ack */
+	n = hdr + 8;
 	memcpy(f + n, llc_rfc1042, 6);
 	memcpy(f + n + 6, eth + 12, 2);
 	n += 8;
@@ -639,8 +899,11 @@ static enum rtw_phl_status link_prepare(struct rtw_macos_core *core)
 	struct rtw_phl_stainfo_t *self, *sta = NULL;
 	enum rtw_phl_status st;
 	u8 ch = core->link_bss.channel;
-	enum channel_width bw = CHANNEL_WIDTH_20;
-	enum chan_offset off = CHAN_OFFSET_NO_EXT;
+	enum channel_width bw;
+	enum chan_offset off;
+
+	link_pick_mode(core, &off);
+	bw = (enum channel_width)core->link_bw;
 
 	/* rtw_hw_prepare_connect() */
 	st = rtw_phl_connect_prepare(core->phl, role, core->link_bss.bssid);
@@ -668,6 +931,9 @@ static enum rtw_phl_status link_prepare(struct rtw_macos_core *core)
 	if (!rtw_phl_chanctx_add(core->phl, role, &ch, &bw, &off))
 		return RTW_PHL_STATUS_FAILURE;
 	g_link_flags |= LF_CHANCTX;
+	core->link_bw = (u8)bw;
+	rtw_macos_log("connect: %s, channel %u, %u MHz, %u stream(s)",
+		      rtw_macos_core_link_mode(core), ch, 20u << bw, core->link_nss);
 
 	role->chandef.band = ch > 14 ? BAND_ON_5G : BAND_ON_24G;
 	role->chandef.chan = ch;
@@ -706,6 +972,48 @@ static enum rtw_phl_status link_connected(struct rtw_macos_core *core)
 	sta->asoc_cap.preamble = (b->capability & 0x0020) ? 1 : 0;
 	memset(sta->asoc_cap.supported_rates, 0, 12);
 	memcpy(sta->asoc_cap.supported_rates, b->rates, b->rates_len);
+
+	/* asoc_cap holds the AP's RX capabilities: what we may send it
+	 * (update_phl_sta_cap_ht/vht() in the Linux core). */
+	if (core->link_ht) {
+		u16 ht = (u16)(b->ht_cap[0] | (b->ht_cap[1] << 8));
+
+		sta->wmode |= WLAN_MD_11N;
+		sta->asoc_cap.num_ampdu = 0xff;
+		sta->asoc_cap.ampdu_density = (b->ht_cap[2] >> 2) & 0x07;
+		sta->asoc_cap.ampdu_len_exp = b->ht_cap[2] & 0x03;
+		sta->asoc_cap.amsdu_in_ampdu = 0;
+		sta->asoc_cap.max_amsdu_len = (ht >> 11) & 1;
+		sta->asoc_cap.sm_ps = 3;
+		sta->asoc_cap.sgi_20 = (ht & 0x0020) ? 1 : 0;
+		sta->asoc_cap.sgi_40 = (ht & 0x0040) ? 1 : 0;
+		sta->asoc_cap.ht_ldpc = 0;
+		sta->asoc_cap.stbc_ht_rx = 0;
+		memset(sta->asoc_cap.ht_rx_mcs, 0, 4);
+		sta->asoc_cap.ht_rx_mcs[0] = b->ht_cap[3];
+		sta->asoc_cap.ht_rx_mcs[1] = b->ht_cap[4];
+		sta->asoc_cap.nss_rx = core->link_nss;
+		sta->asoc_cap.nss_tx = core->link_nss;
+		core->tx_agg_density = sta->asoc_cap.ampdu_density;
+	}
+	if (core->link_vht) {
+		u32 vht = (u32)b->vht_cap[0] | ((u32)b->vht_cap[1] << 8) |
+			  ((u32)b->vht_cap[2] << 16) | ((u32)b->vht_cap[3] << 24);
+		u16 map = get_le16(b->vht_cap + 4) | 0xfff0;	/* 2 streams max */
+		u8 exp = (vht >> 23) & 0x07;
+
+		sta->wmode |= WLAN_MD_11AC;
+		sta->asoc_cap.sgi_80 = (vht & 0x20) ? 1 : 0;
+		sta->asoc_cap.vht_ldpc = 0;
+		sta->asoc_cap.stbc_vht_rx = 0;
+		if (sta->asoc_cap.ampdu_len_exp < exp)
+			sta->asoc_cap.ampdu_len_exp = exp;
+		put_le16(sta->asoc_cap.vht_rx_mcs, map);
+		if ((map & 0x000c) == 0x000c)
+			core->link_nss = 1;
+		sta->asoc_cap.nss_rx = core->link_nss;
+		sta->asoc_cap.nss_tx = core->link_nss;
+	}
 
 	st = rtw_phl_cmd_update_media_status(core->phl, sta, sta->mac_addr, true,
 					     PHL_CMD_WAIT, CMD_TIMEOUT_MS);
@@ -775,6 +1083,18 @@ static void link_teardown(struct rtw_macos_core *core, bool say_goodbye)
 		crypt.key_type = 1;
 		rtw_phl_cmd_del_key(core->phl, sta, &crypt, PHL_CMD_WAIT, CMD_TIMEOUT_MS);
 	}
+
+	if (sta != NULL && core->rx_ba_tids != 0) {
+		u16 tid;
+
+		for (tid = 0; tid < 16; tid++)
+			if (core->rx_ba_tids & (1u << tid))
+				rtw_phl_stop_rx_ba_session(core->phl, sta, tid);
+	}
+	core->rx_ba_tids = 0;
+	core->rx_delba_tids = 0;
+	core->addba_rx_len = 0;
+	core->tx_agg = 0;
 
 	if (sta != NULL)
 		rtw_phl_cmd_update_media_status(core->phl, sta, NULL, false,
@@ -1176,6 +1496,9 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 
 	memset(core->pmk, 0, sizeof(core->pmk));
 	link_set_state(core, RTW_MACOS_LINK_CONNECTED);
+	/* Ask the AP for block ack on TID 0 so our data goes out in A-MPDUs. */
+	if (core->link_ht)
+		send_addba_req(core);
 	return RTW_PHL_STATUS_SUCCESS;
 }
 
@@ -1196,6 +1519,57 @@ static enum rtw_phl_status install_gtk(struct rtw_macos_core *core)
 				   PHL_CMD_WAIT, CMD_TIMEOUT_MS);
 }
 
+/* ADDBA requests and DELBA from the AP (RX aggregation), thread context. */
+static void service_block_ack(struct rtw_macos_core *core)
+{
+	struct rtw_phl_stainfo_t *sta = APSTA(core);
+	u8 req[7];
+	u32 len;
+	u16 stop, tid;
+
+	rtw_macos_mutex_lock(core->bss_lock);
+	len = core->addba_rx_len;
+	memcpy(req, core->addba_rx, sizeof(req));
+	core->addba_rx_len = 0;
+	stop = core->rx_delba_tids;
+	core->rx_delba_tids = 0;
+	rtw_macos_mutex_unlock(core->bss_lock);
+
+	if (core->link_state != RTW_MACOS_LINK_CONNECTED || sta == NULL ||
+	    !core->link_ht)
+		return;
+
+	for (tid = 0; tid < 16; tid++) {
+		if ((stop & (1u << tid)) && (core->rx_ba_tids & (1u << tid))) {
+			rtw_phl_stop_rx_ba_session(core->phl, sta, tid);
+			core->rx_ba_tids &= (u16)~(1u << tid);
+		}
+	}
+
+	if (len == 7) {
+		u8 token = req[0];
+		u16 param = get_le16(req + 1);
+		u16 timeout = get_le16(req + 3);
+		u16 ssn = get_le16(req + 5) >> 4;
+		u16 win = (param >> 6) & 0x3ff;
+		u16 status = 37;		/* request declined */
+
+		tid = (param >> 2) & 0xf;
+		if (win == 0 || win > BA_WINDOW)
+			win = BA_WINDOW;
+		/* immediate block ack only (bit 1) */
+		if (tid < 8 && (param & 0x0002) &&
+		    rtw_phl_start_rx_ba_session(core->phl, sta, token, timeout, ssn,
+						0, tid, win) == RTW_PHL_STATUS_SUCCESS) {
+			status = 0;
+			core->rx_ba_tids |= (u16)(1u << tid);
+		}
+		send_addba_resp(core, token, status, (u8)tid, win, timeout);
+		rtw_macos_log("block ack: RX tid %u, window %u, status %u", tid, win,
+			      status);
+	}
+}
+
 void rtw_macos_core_service(struct rtw_macos_core *core)
 {
 	u8 e[RTW_MACOS_FRAME_MAX], plain[RTW_MACOS_FRAME_MAX];
@@ -1205,6 +1579,7 @@ void rtw_macos_core_service(struct rtw_macos_core *core)
 
 	if (core->bss_lock == NULL)
 		return;
+	service_block_ack(core);
 	rtw_macos_mutex_lock(core->bss_lock);
 	len = core->gkey_rx_len;
 	memcpy(e, core->gkey_rx, len);

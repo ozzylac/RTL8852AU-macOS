@@ -92,6 +92,9 @@ struct KextStatus {
     var linkSSID = ""
     var linkBSSID = ""
     var linkChannel = 0
+    var linkMode = ""
+    var linkRate = 0
+    var linkWidth = 20
     var bsdName: String?
     var macAddress = ""
     var dataTX = 0
@@ -129,6 +132,9 @@ enum Kext {
         st.linkSSID = d["RTL Link SSID"] as? String ?? ""
         st.linkBSSID = d["RTL Link BSSID"] as? String ?? ""
         st.linkChannel = num("RTL Link Channel") ?? 0
+        st.linkMode = d["RTL Link Mode"] as? String ?? ""
+        st.linkRate = num("RTL Link Rate") ?? 0
+        st.linkWidth = num("RTL Link Width") ?? 20
         st.bsdName = d["RTL BSD Name"] as? String
         if let mac = d["IOMACAddress"] as? Data {
             st.macAddress = mac.map { String(format: "%02x", $0) }.joined(separator: ":")

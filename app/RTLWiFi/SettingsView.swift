@@ -194,7 +194,7 @@ struct SettingsView: View {
 
     private var deviceSection: some View {
         Section {
-            LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g)")
+            LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g/n/ac)")
             LabeledContent(L("Adapter status"), value: deviceState)
             if let bsd = model.status.bsdName {
                 LabeledContent(L("Interface"), value: bsd)
@@ -308,11 +308,16 @@ struct DetailsView: View {
             Form {
                 Section {
                     LabeledContent(L("Security"), value: L("WPA2 Personal (AES-CCMP)"))
-                    LabeledContent(L("Channel"), value: L("%d (%@, 20 MHz)", st.linkChannel, bandText(st.linkChannel)))
+                    LabeledContent(L("Channel"), value: L("%d (%@, %d MHz)", st.linkChannel, bandText(st.linkChannel), st.linkWidth))
                     if let rssi = net?.rssi, rssi > -100 {
                         LabeledContent(L("Signal"), value: L("%d dBm", rssi))
                     }
-                    LabeledContent(L("Maximum rate"), value: L("54 Mb/s"))
+                    if !st.linkMode.isEmpty {
+                        LabeledContent(L("Wi-Fi standard"), value: st.linkMode)
+                    }
+                    if st.linkRate > 0 {
+                        LabeledContent(L("Maximum rate"), value: L("%d Mb/s", st.linkRate))
+                    }
                     LabeledContent(L("Access point (BSSID)"), value: st.linkBSSID)
                 }
                 Section("TCP/IP") {

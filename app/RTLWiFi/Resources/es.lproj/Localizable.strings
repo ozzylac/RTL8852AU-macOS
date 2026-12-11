@@ -64,11 +64,9 @@
 "Security" = "Seguridad";
 "WPA2 Personal (AES-CCMP)" = "WPA2 Personal (AES-CCMP)";
 "Channel" = "Canal";
-"%d (%@, 20 MHz)" = "%d (%@, 20 MHz)";
 "Signal" = "Señal";
 "%d dBm" = "%d dBm";
 "Maximum rate" = "Velocidad máxima";
-"54 Mb/s" = "54 Mb/s";
 "Access point (BSSID)" = "Punto de acceso (BSSID)";
 "IP address" = "Dirección IP";
 "Waiting for DHCP…" = "Esperando DHCP…";
@@ -107,3 +105,6 @@
 "Reconnect automatically" = "Reconexión automática";
 "Launch when the Mac starts" = "Abrir al arrancar el Mac";
 "Made by %@ · version %@" = "Creado por %@ · versión %@";
+"%d (%@, %d MHz)" = "%d (%@, %d MHz)";
+"%d Mb/s" = "%d Mb/s";
+"Wi-Fi standard" = "Estándar Wi-Fi";

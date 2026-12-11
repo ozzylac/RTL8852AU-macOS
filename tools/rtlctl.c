@@ -81,7 +81,7 @@ static void print_status(io_service_t s)
 		printf("Network     : %s (%s, channel %ld)\n", ssid, bssid,
 		       get_num(s, "RTL Link Channel"));
 	if (get_num(s, "RTL Link Error") > 0)
-		printf("Erreur      : %s (code %ld)\n", err,
+		printf("Error       : %s (code %ld)\n", err,
 		       get_num(s, "RTL Link Status Code"));
 	if (get_num(s, "RTL Link AID") > 0)
 		printf("AID         : %ld\n", get_num(s, "RTL Link AID"));
@@ -94,6 +94,16 @@ static void print_status(io_service_t s)
 	if (get_str(s, "RTL BSD Name", bsd, sizeof(bsd)))
 		printf("Interface   : %s (%s)\n", bsd,
 		       get_num(s, "RTL Net Enabled") == 1 ? "active" : "inactive");
+	if (get_num(s, "RTL Link Rate") > 0) {
+		char mode[32] = "";
+		get_str(s, "RTL Link Mode", mode, sizeof(mode));
+		printf("Mode        : %s, %ld MHz, %ld stream(s), up to %ld Mb/s\n",
+		       mode, get_num(s, "RTL Link Width"),
+		       get_num(s, "RTL Link Streams"), get_num(s, "RTL Link Rate"));
+		printf("Aggregation : TX %s, RX sessions 0x%lx, %ld A-MSDU received\n",
+		       get_num(s, "RTL TX Aggregation") ? "on" : "off",
+		       get_num(s, "RTL RX BA Sessions"), get_num(s, "RTL RX AMSDU"));
+	}
 	printf("Data        : %ld sent (%ld dropped), %ld received (%ld dropped), "
 	       "%ld group key renewals\n",
 	       get_num(s, "RTL Data TX"), get_num(s, "RTL Data TX Dropped"),

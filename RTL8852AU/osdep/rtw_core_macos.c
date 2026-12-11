@@ -38,6 +38,11 @@ struct bss_ies {
 	u8 rates[12];
 	u8 rsn_len;
 	u8 rsn[RTW_MACOS_RSN_MAX];
+	u8 flags;
+	u8 ht_cap[26];
+	u8 ht_op[22];
+	u8 vht_cap[12];
+	u8 vht_op[5];
 };
 
 static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
@@ -75,6 +80,11 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		}
 		b->rsn_len = ies->rsn_len;
 		memcpy(b->rsn, ies->rsn, ies->rsn_len);
+		b->flags = ies->flags;
+		memcpy(b->ht_cap, ies->ht_cap, sizeof(b->ht_cap));
+		memcpy(b->ht_op, ies->ht_op, sizeof(b->ht_op));
+		memcpy(b->vht_cap, ies->vht_cap, sizeof(b->vht_cap));
+		memcpy(b->vht_op, ies->vht_op, sizeof(b->vht_op));
 		b->seen++;
 	}
 	rtw_macos_mutex_unlock(core->bss_lock);
@@ -115,11 +125,30 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 			if (k == ssid_len)
 				ssid_len = 0;
 		} else if (ie[0] == 3 && ie[1] == 1) {
-			channel = ie[2];		/* DS Parameter Set (2,4 GHz) */
+			channel = ie[2];		/* DS Parameter Set (2.4 GHz) */
 			ch_from_ie = true;
-		} else if (ie[0] == 61 && ie[1] >= 1 && !ch_from_ie) {
-			channel = ie[2];		/* HT Operation : canal primaire */
-			ch_from_ie = true;
+		} else if (ie[0] == 61 && ie[1] >= 1) {
+			if (!ch_from_ie) {
+				channel = ie[2];	/* HT Operation: primary channel */
+				ch_from_ie = true;
+			}
+			if (ie[1] >= 22) {
+				memcpy(ies.ht_op, ie + 2, 22);
+				ies.flags |= RTW_MACOS_BSS_HTOP;
+			}
+		} else if (ie[0] == 45 && ie[1] >= 26) {
+			memcpy(ies.ht_cap, ie + 2, 26);
+			ies.flags |= RTW_MACOS_BSS_HT;
+		} else if (ie[0] == 191 && ie[1] >= 12) {
+			memcpy(ies.vht_cap, ie + 2, 12);
+			ies.flags |= RTW_MACOS_BSS_VHT;
+		} else if (ie[0] == 192 && ie[1] >= 5) {
+			memcpy(ies.vht_op, ie + 2, 5);
+			ies.flags |= RTW_MACOS_BSS_VHTOP;
+		} else if (ie[0] == 221 && ie[1] >= 7 && ie[2] == 0x00 &&
+			   ie[3] == 0x50 && ie[4] == 0xf2 && ie[5] == 0x02 &&
+			   ie[6] <= 1) {
+			ies.flags |= RTW_MACOS_BSS_WMM;	/* WMM info/parameter */
 		} else if (ie[0] == 1 || ie[0] == 50) {
 			/* supported rates, then extended rates */
 			u8 k;

@@ -397,7 +397,7 @@ void RtlUsbIo::inComplete(void *owner, void *parameter, IOReturn status,
         self->rxErrorCount++;
     IOLockUnlock(self->inLock);
 
-    // Peut relancer readAsync() (phl_pend_rxbuf_usb → _phl_in_token_usb).
+    // May start readAsync() again (phl_pend_rxbuf_usb → _phl_in_token_usb).
     if (fn != nullptr)
         fn(ctx, rxobj, ok ? n : 0, ok);
 
