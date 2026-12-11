@@ -185,20 +185,10 @@ struct SettingsView: View {
 
     private var optionsSection: some View {
         Section {
-            Toggle(isOn: Binding(get: { model.autoConnect }, set: { model.autoConnect = $0 })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Automatically join known networks"))
-                    Text(L("At startup, or if the router drops the connection, the Mac reconnects by itself."))
-                        .font(.callout).foregroundColor(.secondary)
-                }
-            }
-            Toggle(isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Open at login"))
-                    Text(L("Required to connect automatically when the Mac starts."))
-                        .font(.callout).foregroundColor(.secondary)
-                }
-            }
+            Toggle(L("Reconnect automatically"),
+                   isOn: Binding(get: { model.autoConnect }, set: { model.autoConnect = $0 }))
+            Toggle(L("Launch when the Mac starts"),
+                   isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
         }
     }
 
