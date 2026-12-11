@@ -12,7 +12,7 @@ Licence : GPL-2.0 (comme le pilote d'origine).
 - [x] Étape 3 : chargement du firmware, initialisation de la puce (firmware 0.14.3.0, via le code MAC Realtek)
 - [x] Étape 4 : scan passif 2,4 + 5 GHz (38 canaux, ~32 s), liste des réseaux avec RSSI dans ioreg (`RTL Networks`)
 - [x] Étape 5 : connexion WPA2
-- [ ] Étape 6 : interface Ethernet
+- [x] Étape 6 : interface Ethernet
 - [ ] Étape 7 : appli de barre des menus
 
 ## Compilation
