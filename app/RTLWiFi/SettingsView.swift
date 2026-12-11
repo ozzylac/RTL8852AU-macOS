@@ -193,7 +193,7 @@ struct SettingsView: View {
     }
 
     private var deviceSection: some View {
-        Section(L("Hardware")) {
+        Section {
             LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g)")
             LabeledContent(L("Adapter status"), value: deviceState)
             if let bsd = model.status.bsdName {
@@ -203,6 +203,14 @@ struct SettingsView: View {
                 LabeledContent(L("MAC address"), value: model.status.macAddress)
                     .textSelection(.enabled)
             }
+        } header: {
+            Text(L("Hardware"))
+        } footer: {
+            Text(String(format: L("Made by %@ · version %@"), "ozzylac",
+                        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"))
+                .font(.footnote).foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 8)
         }
     }
 

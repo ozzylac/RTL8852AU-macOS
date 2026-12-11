@@ -106,3 +106,4 @@
 "security not supported" = "beveiliging niet ondersteund";
 "Reconnect automatically" = "Automatisch opnieuw verbinden";
 "Launch when the Mac starts" = "Openen bij opstarten van de Mac";
+"Made by %@ · version %@" = "Gemaakt door %@ · versie %@";

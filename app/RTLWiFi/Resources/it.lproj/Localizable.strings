@@ -106,3 +106,4 @@
 "security not supported" = "sicurezza non supportata";
 "Reconnect automatically" = "Riconnessione automatica";
 "Launch when the Mac starts" = "Apri all'avvio del Mac";
+"Made by %@ · version %@" = "Realizzato da %@ · versione %@";

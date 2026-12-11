@@ -232,7 +232,3 @@ After a crash, kernel panic reports are in
 
 - Original Linux driver and PHL/HAL code: Realtek (GPL-2.0).
 - Kernel headers: [MacKernelSDK](https://github.com/acidanthera/MacKernelSDK) (acidanthera).
-
----
-
-<p align="center">Made by <a href="https://github.com/ozzylac">ozzylac</a> · version 0.0.1</p>
