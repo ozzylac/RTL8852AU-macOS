@@ -554,6 +554,10 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 			continue;
 		if (b->rsn_len == 0 || b->rates_len == 0 || b->channel == 0)
 			continue;
+		/* Le 5 GHz est plus rapide et moins encombré : on le préfère tant
+		 * que son signal reste correct. */
+		if (b->channel > 14 && rssi > -72)
+			rssi += 10;
 		if (rssi > best) {
 			best = rssi;
 			core->link_bss = *b;
@@ -603,6 +607,14 @@ static bool check_rsn(const u8 *ie, u32 ie_len)
 	if (p + 2 <= end && (get_le16(p) & 0x0040))	/* MFPR */
 		return false;
 	return ccmp && psk;
+}
+
+int rtw_macos_bss_security(const struct rtw_macos_bss *b)
+{
+	if (b->rsn_len != 0)
+		return check_rsn(b->rsn, b->rsn_len) ? RTW_MACOS_SEC_WPA2_PSK
+						     : RTW_MACOS_SEC_OTHER;
+	return (b->capability & 0x0010) ? RTW_MACOS_SEC_OTHER : RTW_MACOS_SEC_OPEN;
 }
 
 static void build_rsn_ie(struct rtw_macos_core *core)

@@ -472,6 +472,11 @@ u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 	param->back_op_mode = SCAN_BKOP_NONE;
 	param->name = "macos";
 
+	/* Nouvelle liste : un réseau éteint ne doit pas rester affiché. */
+	rtw_macos_mutex_lock(core->bss_lock);
+	core->bss_num = 0;
+	rtw_macos_mutex_unlock(core->bss_lock);
+
 	core->scan_ch_done = 0;
 	core->scan_state = RTW_MACOS_SCAN_QUEUED;
 	core->scan_param = param;

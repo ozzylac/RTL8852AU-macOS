@@ -101,3 +101,19 @@ $(BUILD)/rtlctl: tools/rtlctl.c
 	xcrun clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 -framework IOKit -framework CoreFoundation $< -o $@
 
 rtlctl: $(BUILD)/rtlctl
+
+# App de barre de menus (espace utilisateur)
+APP := $(BUILD)/RTL Wi-Fi.app
+
+app: $(BUILD)/RTLWiFi.stamp
+
+$(BUILD)/RTLWiFi.stamp: app/RTLWiFi/main.swift app/RTLWiFi/Info.plist
+	@mkdir -p "$(APP)/Contents/MacOS"
+	xcrun swiftc -O -swift-version 5 -target x86_64-apple-macos13.0 \
+		app/RTLWiFi/main.swift -o "$(APP)/Contents/MacOS/RTLWiFi"
+	sed 's/@VERSION@/$(VERSION)/g' app/RTLWiFi/Info.plist > "$(APP)/Contents/Info.plist"
+	plutil -lint "$(APP)/Contents/Info.plist"
+	codesign --force --sign - "$(APP)"
+	@touch $@
+
+.PHONY: app rtlctl

@@ -346,11 +346,28 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     if (dict == nullptr)
         return kIOReturnBadArgument;
 
-    // Rejoindre un réseau change la configuration réseau du Mac : root seulement.
-    if (!kauth_cred_issuser(kauth_cred_get()))
+    // Rejoindre un réseau change la configuration réseau du Mac : root ou
+    // membre du groupe admin (gid 80), comme pour les réglages Wi-Fi de macOS.
+    kauth_cred_t cred = kauth_cred_get();
+    int isAdmin = 0;
+    if (!kauth_cred_issuser(cred) &&
+        (kauth_cred_ismember_gid(cred, 80, &isAdmin) != 0 || !isAdmin))
         return kIOReturnNotPrivileged;
     if (reqLock == nullptr || connectCall == nullptr)
         return kIOReturnNotReady;
+
+    if (dict->getObject("RTL Scan") != nullptr) {
+        // Un scan change de canal : impossible pendant une connexion.
+        if (!coreReady)
+            return kIOReturnNotReady;
+        uint32_t ls = core.link_state;
+        if (ls >= RTW_MACOS_LINK_SEARCH && ls <= RTW_MACOS_LINK_CONNECTED)
+            return kIOReturnBusy;
+        if (core.scan_state == RTW_MACOS_SCAN_RUNNING ||
+            core.scan_state == RTW_MACOS_SCAN_QUEUED)
+            return kIOReturnSuccess;
+        return rtw_macos_core_scan(&core) == 0 ? kIOReturnSuccess : kIOReturnError;
+    }
 
     if (dict->getObject("RTL Disconnect") != nullptr) {
         IOLockLock(reqLock);
@@ -448,6 +465,7 @@ void RTL8852AU::statusWork()
     updateLinkStatus();
     publishLink();
     publishCore();
+    publishNetworks();
     scheduleStatus();
 }
 
@@ -724,6 +742,38 @@ void RTL8852AU::publishNetworks()
         return;
 
     uint32_t n = rtw_macos_core_copy_bss(&core, list, RTW_MACOS_MAX_BSS);
+    // Liste structurée pour l'app de la barre de menus
+    OSArray *dicts = OSArray::withCapacity(n > 0 ? n : 1);
+    for (uint32_t i = 0; dicts != nullptr && i < n; i++) {
+        const rtw_macos_bss &b = list[i];
+        OSDictionary *d = OSDictionary::withCapacity(5);
+        if (d == nullptr)
+            continue;
+        char bssid[24];
+        snprintf(bssid, sizeof(bssid), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 b.bssid[0], b.bssid[1], b.bssid[2], b.bssid[3], b.bssid[4], b.bssid[5]);
+        OSData *ssid = OSData::withBytes(b.ssid, b.ssid_len);
+        if (ssid != nullptr) {
+            d->setObject("SSID", ssid);
+            ssid->release();
+        }
+        OSString *bs = OSString::withCString(bssid);
+        if (bs != nullptr) {
+            d->setObject("BSSID", bs);
+            bs->release();
+        }
+        setNumber(d, "Channel", b.channel, 8);
+        setNumber(d, "RSSI", static_cast<unsigned long long>(static_cast<long long>(b.rssi_dbm)), 32);
+        setNumber(d, "Security", static_cast<unsigned>(rtw_macos_bss_security(&b)), 8);
+        dicts->setObject(d);
+        d->release();
+    }
+    if (dicts != nullptr) {
+        setProperty("RTL Network List", dicts);
+        dicts->release();
+    }
+    setProperty("RTL Scan State", core.scan_state, 32);
+
     OSArray *array = OSArray::withCapacity(n > 0 ? n : 1);
     if (array != nullptr) {
         for (uint32_t i = 0; i < n; i++) {

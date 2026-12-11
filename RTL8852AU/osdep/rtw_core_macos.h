@@ -180,6 +180,14 @@ void rtw_macos_core_abort_connect(struct rtw_macos_core *core);
 // Défait une liaison perdue ; à appeler régulièrement depuis un thread.
 void rtw_macos_core_poll(struct rtw_macos_core *core);
 
+// Sécurité d'un réseau vu au scan
+enum rtw_macos_bss_sec {
+	RTW_MACOS_SEC_OPEN = 0,     /* ouvert (non pris en charge pour l'instant) */
+	RTW_MACOS_SEC_WPA2_PSK,     /* WPA2-Personnel CCMP : pris en charge */
+	RTW_MACOS_SEC_OTHER,        /* WEP, WPA3 seul, entreprise... */
+};
+int rtw_macos_bss_security(const struct rtw_macos_bss *b);
+
 // Étape 6. Envoie une trame Ethernet (14 octets d'en-tête + données) à la
 // box, chiffrée par la puce. 0 si acceptée, -1 si jetée.
 int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const uint8_t *eth,
