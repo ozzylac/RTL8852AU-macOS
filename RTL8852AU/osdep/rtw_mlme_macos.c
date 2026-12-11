@@ -68,6 +68,7 @@ enum tx_kind {
 	TX_PLAIN,	/* plaintext data (EAPOL before keys), low rate */
 	TX_SEC_LOW,	/* encrypted data, low rate (EAPOL, ARP, DHCP) */
 	TX_SEC,		/* encrypted data */
+	TX_DATA,	/* plaintext data on an open network */
 };
 
 /* --- Helpers --------------------------------------------------------------------- */
@@ -382,6 +383,30 @@ void rtw_mlme_rx(struct rtw_macos_core *core, const u8 *frame, u32 len)
 			}
 			return;
 		}
+		if (core->link_open) {
+			/* open network: plaintext data */
+			const u8 *llc = frame + hdr;
+
+			if (st != RTW_MACOS_LINK_CONNECTED || len < hdr + 8)
+				return;
+			if ((subtype & 0x08) && (frame[24] & 0x80)) {
+				rx_amsdu(core, frame + hdr, len - hdr);
+				return;
+			}
+			if (memcmp(llc, llc_rfc1042, 6) != 0 &&
+			    memcmp(llc, llc_bridge, 6) != 0)
+				return;
+			if (memcmp(frame + 16, core->mac_addr, 6) == 0)
+				return;
+			if (core->rx_eth_fn != NULL) {
+				core->data_rx++;
+				core->rx_eth_fn(core->cb_ctx, frame + 4, frame + 16,
+						llc + 6, len - hdr - 6);
+			} else {
+				core->data_rx_drop++;
+			}
+			return;
+		}
 		if (len >= hdr + 8 + 4 && memcmp(frame + hdr, llc_eapol, 8) == 0) {
 			core->link_eapol_rx++;
 			if (st == RTW_MACOS_LINK_CONNECTED)
@@ -417,7 +442,7 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	struct link_txblk *blk;
 	struct rtw_t_meta_data *md;
 	bool sec = kind == TX_SEC || kind == TX_SEC_LOW;
-	bool low = kind != TX_SEC;
+	bool low = kind != TX_SEC && kind != TX_DATA;
 	bool qos = (frame[0] & 0x8c) == 0x88;	/* QoS data: 2 more bytes */
 	u32 hdr = qos ? 26 : 24;
 	u16 seq;
@@ -559,7 +584,8 @@ static int send_assoc(struct rtw_macos_core *core)
 	struct rtw_macos_bss *b = &core->link_bss;
 	u8 f[24 + 4 + 34 + 10 + 6 + 24 + 28 + 14 + 9];
 	u32 n = mgmt_header(core, f, 0x00);
-	u16 cap = 0x0011 | (b->capability & 0x0420);	/* ESS, Privacy, short */
+	u16 cap = (core->link_open ? 0x0001 : 0x0011) |	/* ESS, Privacy */
+		  (b->capability & 0x0420);		/* short preamble/slot */
 	u32 nrates = b->rates_len, n1;
 
 	put_le16(f + n, cap);
@@ -736,13 +762,14 @@ static int send_eapol(struct rtw_macos_core *core, const u8 *eapol, u32 len)
 int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 {
 	u8 *f;
-	u32 n, plen, hdr;
+	u32 n, plen, hdr, iv;
 	u16 type;
-	enum tx_kind kind = TX_SEC;
+	enum tx_kind kind;
 	int rc;
 
 	if (core->link_state != RTW_MACOS_LINK_CONNECTED ||
-	    !(g_link_flags & LF_KEYS) || len < 14 || len > 14 + 2304) {
+	    !(core->link_open || (g_link_flags & LF_KEYS)) ||
+	    len < 14 || len > 14 + 2304) {
 		core->data_tx_drop++;
 		return -1;
 	}
@@ -752,22 +779,25 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 		return -1;
 	}
 	plen = len - 14;
+	kind = core->link_open ? TX_DATA : TX_SEC;
 
-	/* Header 24 (+ 2 for QoS) + CCMP 8 + LLC/SNAP 8 + payload */
+	/* Header 24 (+ 2 for QoS) + CCMP 8 (not on open networks) +
+	 * LLC/SNAP 8 + payload */
 	hdr = core->link_qos ? 26 : 24;
-	f = rtw_macos_malloc(hdr + 8 + 8 + plen);
+	iv = core->link_open ? 0 : 8;
+	f = rtw_macos_malloc(hdr + iv + 8 + plen);
 	if (f == NULL) {
 		core->data_tx_drop++;
 		return -1;
 	}
-	memset(f, 0, hdr + 8);
+	memset(f, 0, hdr + iv);
 	f[0] = core->link_qos ? 0x88 : 0x08;	/* (QoS) data */
 	f[1] = 0x01;			/* to DS */
 	memcpy(f + 4, core->link_bss.bssid, 6);	/* A1: the AP */
 	memcpy(f + 10, core->mac_addr, 6);	/* A2: us */
 	memcpy(f + 16, eth, 6);			/* A3: destination */
 	/* QoS control: TID 0 (best effort), normal ack */
-	n = hdr + 8;
+	n = hdr + iv;
 	memcpy(f + n, llc_rfc1042, 6);
 	memcpy(f + n + 6, eth + 12, 2);
 	n += 8;
@@ -776,14 +806,14 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 
 	/* Like Linux: EAPOL, ARP and DHCP at the most robust rate */
 	if (type == 0x888e || type == 0x0806)
-		kind = TX_SEC_LOW;
+		kind = core->link_open ? TX_PLAIN : TX_SEC_LOW;
 	else if (type == 0x0800 && plen >= 20 + 8 && eth[14 + 9] == 17) {
 		u32 ihl = (eth[14] & 0x0f) * 4;
 		if (plen >= ihl + 4) {
 			u16 sport = get_be16(eth + 14 + ihl);
 			u16 dport = get_be16(eth + 14 + ihl + 2);
 			if ((sport == 68 && dport == 67) || (sport == 67 && dport == 68))
-				kind = TX_SEC_LOW;
+				kind = core->link_open ? TX_PLAIN : TX_SEC_LOW;
 		}
 	}
 
@@ -799,7 +829,8 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const u8 *eth, u32 len)
 
 /* --- Network selection ---------------------------------------------------------- */
 
-static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
+static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len,
+		     bool open)
 {
 	bool found = false;
 	int best = -1000;
@@ -812,7 +843,10 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len)
 
 		if (b->ssid_len != ssid_len || memcmp(b->ssid, ssid, ssid_len) != 0)
 			continue;
-		if (b->rsn_len == 0 || b->rates_len == 0 || b->channel == 0)
+		if (b->rates_len == 0 || b->channel == 0)
+			continue;
+		if (open ? rtw_macos_bss_security(b) != RTW_MACOS_SEC_OPEN
+			 : b->rsn_len == 0)
 			continue;
 		/* 5 GHz is faster and less crowded: prefer it as long as its
 		 * signal stays decent. */
@@ -881,8 +915,8 @@ static void build_rsn_ie(struct rtw_macos_core *core)
 {
 	static const u8 ie[22] = {
 		48, 20, 1, 0,
-		0x00, 0x0f, 0xac, 4,		/* groupe CCMP */
-		1, 0, 0x00, 0x0f, 0xac, 4,	/* paire CCMP */
+		0x00, 0x0f, 0xac, 4,		/* group CCMP */
+		1, 0, 0x00, 0x0f, 0xac, 4,	/* pairwise CCMP */
 		1, 0, 0x00, 0x0f, 0xac, 2,	/* AKM PSK */
 		0, 0				/* capabilities */
 	};
@@ -1398,6 +1432,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	enum rtw_phl_status st;
 	u32 err;
 	int i;
+	bool open;
 
 	if (core->phl == NULL || core->wrole == NULL ||
 	    core->step != RTW_MACOS_CORE_READY || ssid_len == 0 || ssid_len > 32)
@@ -1425,7 +1460,12 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	core->gkey_rx_len = 0;
 	rtw_macos_mutex_unlock(core->bss_lock);
 	memset(&core->link_bss, 0, sizeof(core->link_bss));
-	memcpy(core->pmk, pmk, 32);
+	open = pmk == NULL;
+	core->link_open = open ? 1 : 0;
+	if (open)
+		memset(core->pmk, 0, 32);
+	else
+		memcpy(core->pmk, pmk, 32);
 	mbox_clear(core);
 
 	/* 1. Find the network (scan if not seen yet). A running scan keeps
@@ -1437,7 +1477,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 			break;
 		rtw_macos_sleep_ms(100);
 	}
-	if (!find_bss(core, ssid, ssid_len)) {
+	if (!find_bss(core, ssid, ssid_len, open)) {
 		rtw_macos_core_scan(core);
 		for (i = 0; i < 900 && !core->link_abort; i++) {
 			if (core->scan_state == RTW_MACOS_SCAN_DONE ||
@@ -1445,7 +1485,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 				break;
 			rtw_macos_sleep_ms(100);
 		}
-		if (!find_bss(core, ssid, ssid_len)) {
+		if (!find_bss(core, ssid, ssid_len, open)) {
 			core->link_error = core->link_abort ? RTW_MACOS_LERR_ABORTED
 							    : RTW_MACOS_LERR_NOT_FOUND;
 			link_set_state(core, RTW_MACOS_LINK_FAILED);
@@ -1453,13 +1493,16 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 			return RTW_PHL_STATUS_FAILURE;
 		}
 	}
-	if (!check_rsn(core->link_bss.rsn, core->link_bss.rsn_len)) {
+	if (open) {
+		core->rsn_ie_len = 0;
+	} else if (!check_rsn(core->link_bss.rsn, core->link_bss.rsn_len)) {
 		core->link_error = RTW_MACOS_LERR_UNSUPPORTED;
 		link_set_state(core, RTW_MACOS_LINK_FAILED);
 		memset(core->pmk, 0, sizeof(core->pmk));
 		return RTW_PHL_STATUS_FAILURE;
+	} else {
+		build_rsn_ie(core);
 	}
-	build_rsn_ie(core);
 
 	/* 2. AP station and channel */
 	link_set_state(core, RTW_MACOS_LINK_PREPARE);
@@ -1489,10 +1532,12 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	}
 
 	/* 5. Keys */
-	link_set_state(core, RTW_MACOS_LINK_HANDSHAKE);
-	err = do_handshake(core);
-	if (err != RTW_MACOS_LERR_NONE)
-		return link_fail(core, err);
+	if (!open) {
+		link_set_state(core, RTW_MACOS_LINK_HANDSHAKE);
+		err = do_handshake(core);
+		if (err != RTW_MACOS_LERR_NONE)
+			return link_fail(core, err);
+	}
 
 	memset(core->pmk, 0, sizeof(core->pmk));
 	link_set_state(core, RTW_MACOS_LINK_CONNECTED);

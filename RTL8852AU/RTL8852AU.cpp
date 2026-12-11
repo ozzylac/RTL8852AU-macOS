@@ -383,7 +383,8 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
 
     OSString *ssid = OSDynamicCast(OSString, req->getObject("SSID"));
     OSData *pmk = OSDynamicCast(OSData, req->getObject("PMK"));
-    if (ssid == nullptr || pmk == nullptr || pmk->getLength() != 32 ||
+    // No PMK: open network (no password).
+    if (ssid == nullptr || (pmk != nullptr && pmk->getLength() != 32) ||
         ssid->getLength() == 0 || ssid->getLength() > 32)
         return kIOReturnBadArgument;
     if (!coreReady)
@@ -394,7 +395,11 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     reqSsidLen = static_cast<uint8_t>(ssid->getLength());
     memcpy(reqSsid, ssid->getCStringNoCopy(), reqSsidLen);
     reqSsid[reqSsidLen] = '\0';
-    memcpy(reqPmk, pmk->getBytesNoCopy(), 32);
+    reqOpen = pmk == nullptr;
+    if (pmk != nullptr)
+        memcpy(reqPmk, pmk->getBytesNoCopy(), 32);
+    else
+        bzero(reqPmk, sizeof(reqPmk));
     IOLockUnlock(reqLock);
 
     // A connection already in progress stops; the new one follows.
@@ -412,7 +417,7 @@ void RTL8852AU::connectWork()
 {
     char ssid[33];
     uint8_t ssidLen, pmk[32];
-    bool disconnect;
+    bool disconnect, open;
 
     if (stopping || !coreReady)
         return;
@@ -422,6 +427,7 @@ void RTL8852AU::connectWork()
     ssidLen = reqSsidLen;
     memcpy(ssid, reqSsid, sizeof(ssid));
     memcpy(pmk, reqPmk, sizeof(pmk));
+    open = reqOpen;
     bzero(reqPmk, sizeof(reqPmk));
     reqSsidLen = 0;
     reqDisconnect = false;
@@ -431,7 +437,8 @@ void RTL8852AU::connectWork()
         rtw_macos_core_disconnect(&core);
     } else if (ssidLen != 0) {
         LOG("connecting to \"%s\"", ssid);
-        uint32_t st = rtw_macos_core_connect(&core, ssid, ssidLen, pmk);
+        uint32_t st = rtw_macos_core_connect(&core, ssid, ssidLen,
+                                             open ? nullptr : pmk);
         LOG("connect: result %u, state %u, error %u", st,
             core.link_state, core.link_error);
     }
@@ -496,6 +503,7 @@ void RTL8852AU::publishLink()
     setProperty("RTL Data RX Dropped", core.data_rx_drop, 32);
     setProperty("RTL GTK Rekeys", core.gtk_rekeys, 32);
     setProperty("RTL Link Mode", rtw_macos_core_link_mode(&core));
+    setProperty("RTL Link Open", static_cast<bool>(core.link_open));
     setProperty("RTL Link Rate", rtw_macos_core_link_rate(&core), 32);
     setProperty("RTL Link Width", 20u << core.link_bw, 32);
     setProperty("RTL Link Streams", core.link_nss, 8);

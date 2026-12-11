@@ -172,6 +172,7 @@ struct rtw_macos_core {
 	uint32_t gtk_rekeys;
 
 	/* --- 802.11n/ac --- */
+	uint8_t link_open;              /* open network: no encryption */
 	uint8_t link_qos;               /* WMM: QoS data frames */
 	uint8_t link_ht;
 	uint8_t link_vht;
@@ -198,7 +199,8 @@ uint32_t rtw_macos_core_copy_bss(struct rtw_macos_core *core,
                                  struct rtw_macos_bss *out, uint32_t max);
 
 // Step 5. Blocking (up to ~20 s): call from a thread.
-// pmk: PBKDF2-SHA1(password, SSID, 4096, 32), computed in user space.
+// pmk: PBKDF2-SHA1(password, SSID, 4096, 32), computed in user space;
+// NULL for an open network.
 uint32_t rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
                                 uint8_t ssid_len, const uint8_t pmk[32]);
 void rtw_macos_core_disconnect(struct rtw_macos_core *core);

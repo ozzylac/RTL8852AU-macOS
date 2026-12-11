@@ -20,6 +20,193 @@
 	<string>@VERSION@</string>
 	<key>IOKitPersonalities</key>
 	<dict>
+		<key>ASUS USB-AX56</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>6551</integer>
+			<key>idVendor</key>
+			<integer>2821</integer>
+		</dict>
+		<key>ASUS USB-AX56 (1a62)</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>6754</integer>
+			<key>idVendor</key>
+			<integer>2821</integer>
+		</dict>
+		<key>Buffalo WI-U3-1200AX2</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>786</integer>
+			<key>idVendor</key>
+			<integer>1041</integer>
+		</dict>
+		<key>D-Link DWA-X1850</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>321</integer>
+			<key>idVendor</key>
+			<integer>8193</integer>
+		</dict>
+		<key>D-Link DWA-X1850 (3321)</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>13089</integer>
+			<key>idVendor</key>
+			<integer>8193</integer>
+		</dict>
+		<key>Elecom WDC-X1201DU3</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>16416</integer>
+			<key>idVendor</key>
+			<integer>1390</integer>
+		</dict>
+		<key>Realtek RTL8832AU demo board 8832</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>34866</integer>
+			<key>idVendor</key>
+			<integer>3034</integer>
+		</dict>
+		<key>Realtek RTL8832AU demo board 885A</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>34906</integer>
+			<key>idVendor</key>
+			<integer>3034</integer>
+		</dict>
+		<key>Realtek RTL8832AU demo board 885C</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>34908</integer>
+			<key>idVendor</key>
+			<integer>3034</integer>
+		</dict>
+		<key>TP-Link AX1800 (0140)</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>320</integer>
+			<key>idVendor</key>
+			<integer>9047</integer>
+		</dict>
+		<key>TP-Link AX1800 (35bc)</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>256</integer>
+			<key>idVendor</key>
+			<integer>13756</integer>
+		</dict>
 		<key>TP-Link Archer TX20U Plus</key>
 		<dict>
 			<key>CFBundleIdentifier</key>
@@ -34,6 +221,23 @@
 			<integer>0</integer>
 			<key>idProduct</key>
 			<integer>319</integer>
+			<key>idVendor</key>
+			<integer>9047</integer>
+		</dict>
+		<key>TP-Link Archer TX20UH</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>io.github.ozzylac.RTL8852AU</string>
+			<key>IOClass</key>
+			<string>RTL8852AU</string>
+			<key>IOProviderClass</key>
+			<string>IOUSBHostInterface</string>
+			<key>bConfigurationValue</key>
+			<integer>1</integer>
+			<key>bInterfaceNumber</key>
+			<integer>0</integer>
+			<key>idProduct</key>
+			<integer>321</integer>
 			<key>idVendor</key>
 			<integer>9047</integer>
 		</dict>

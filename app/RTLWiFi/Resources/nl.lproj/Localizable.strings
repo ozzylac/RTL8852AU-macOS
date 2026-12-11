@@ -59,7 +59,6 @@
 "Forget This Network" = "Vergeet dit netwerk";
 "Out of range" = "Buiten bereik";
 "%@ · channel %d" = "%@ · kanaal %d";
-"Open network: not supported yet" = "Open netwerk: nog niet ondersteund";
 "Security not supported (WPA3 only, enterprise…)" = "Beveiliging niet ondersteund (alleen WPA3, zakelijk…)";
 "Security" = "Beveiliging";
 "WPA2 Personal (AES-CCMP)" = "WPA2-Persoonlijk (AES-CCMP)";
@@ -108,3 +107,4 @@
 "%d (%@, %d MHz)" = "%d (%@, %d MHz)";
 "%d Mb/s" = "%d Mbit/s";
 "Wi-Fi standard" = "Wifi-standaard";
+"None" = "Geen";

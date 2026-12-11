@@ -272,14 +272,13 @@ struct NetworkRow: View {
     }
 
     private var inRange: Bool { network != nil }
-    private var supported: Bool { network.map { $0.security == .wpa2Personal } ?? known }
+    private var supported: Bool { network.map { $0.security != .other } ?? known }
     private var connecting: Bool { model.connectingSSID == ssid }
 
     private var note: String? {
         guard let net = network else { return known ? L("Out of range") : nil }
         switch net.security {
-        case .wpa2Personal: return L("%@ · channel %d", bandText(net.channel), net.channel)
-        case .open: return L("Open network: not supported yet")
+        case .wpa2Personal, .open: return L("%@ · channel %d", bandText(net.channel), net.channel)
         case .other: return L("Security not supported (WPA3 only, enterprise…)")
         }
     }
@@ -307,7 +306,7 @@ struct DetailsView: View {
 
             Form {
                 Section {
-                    LabeledContent(L("Security"), value: L("WPA2 Personal (AES-CCMP)"))
+                    LabeledContent(L("Security"), value: st.linkOpen ? L("None") : L("WPA2 Personal (AES-CCMP)"))
                     LabeledContent(L("Channel"), value: L("%d (%@, %d MHz)", st.linkChannel, bandText(st.linkChannel), st.linkWidth))
                     if let rssi = net?.rssi, rssi > -100 {
                         LabeledContent(L("Signal"), value: L("%d dBm", rssi))

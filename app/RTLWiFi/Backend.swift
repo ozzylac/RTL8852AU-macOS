@@ -93,6 +93,7 @@ struct KextStatus {
     var linkBSSID = ""
     var linkChannel = 0
     var linkMode = ""
+    var linkOpen = false
     var linkRate = 0
     var linkWidth = 20
     var bsdName: String?
@@ -133,6 +134,7 @@ enum Kext {
         st.linkBSSID = d["RTL Link BSSID"] as? String ?? ""
         st.linkChannel = num("RTL Link Channel") ?? 0
         st.linkMode = d["RTL Link Mode"] as? String ?? ""
+        st.linkOpen = (d["RTL Link Open"] as? NSNumber)?.boolValue ?? false
         st.linkRate = num("RTL Link Rate") ?? 0
         st.linkWidth = num("RTL Link Width") ?? 20
         st.bsdName = d["RTL BSD Name"] as? String
@@ -173,6 +175,11 @@ enum Kext {
 
     static func connect(ssid: String, pmk: Data) -> kern_return_t {
         send(["RTL Connect": ["SSID": ssid, "PMK": pmk]])
+    }
+
+    /// Open network: no PMK.
+    static func connectOpen(ssid: String) -> kern_return_t {
+        send(["RTL Connect": ["SSID": ssid]])
     }
 
     @discardableResult static func disconnect() -> kern_return_t { send(["RTL Disconnect": true]) }

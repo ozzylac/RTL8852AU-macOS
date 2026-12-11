@@ -136,11 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func networkItem(_ net: Network, connected: Bool) -> NSMenuItem {
         let i = item(net.ssid, #selector(join(_:)))
         i.representedObject = net.ssid
-        i.isEnabled = net.security == .wpa2Personal
+        i.isEnabled = net.security != .other
         let level = max(0.05, min(1, Double(net.rssi + 90) / 40))
         i.image = NSImage(systemSymbolName: "wifi", variableValue: level, accessibilityDescription: nil)
         i.toolTip = L("%d dBm · channel %d · %@", net.rssi, net.channel, bandText(net.channel))
-            + (net.security == .wpa2Personal ? "" : " · " + L("security not supported"))
+            + (net.security == .other ? " · " + L("security not supported") : "")
         if connected { i.state = .on }
         return i
     }

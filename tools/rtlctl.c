@@ -130,7 +130,8 @@ static int send_props(io_service_t s, CFDictionaryRef d)
 	return 0;
 }
 
-static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
+/* mode: 0 = ask for the password, 1 = password on stdin, 2 = open network */
+static int cmd_connect(io_service_t s, const char *ssid, int mode)
 {
 	char pass[128];
 	uint8_t pmk[32];
@@ -141,8 +142,10 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 		fprintf(stderr, "Invalid network name (1 to 32 bytes).\n");
 		return 1;
 	}
-	if (from_stdin) {
-		/* ex. : pbpaste | sudo rtlctl connect "SSID" - */
+	if (mode == 2) {
+		pass[0] = '\0';
+	} else if (mode == 1) {
+		/* e.g. pbpaste | sudo rtlctl connect "SSID" - */
 		if (fgets(pass, sizeof(pass), stdin) == NULL) {
 			fprintf(stderr, "No password on standard input.\n");
 			return 1;
@@ -154,30 +157,31 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 		return 1;
 	}
 	plen = strlen(pass);
-	if (plen < 8 || plen > 63) {
+	if (mode != 2 && (plen < 8 || plen > 63)) {
 		memset(pass, 0, sizeof(pass));
 		fprintf(stderr, "A WPA2 password is 8 to 63 characters long.\n");
 		return 1;
 	}
 
-	CCKeyDerivationPBKDF(kCCPBKDF2, pass, plen, (const uint8_t *)ssid, slen,
-			     kCCPRFHmacAlgSHA1, 4096, pmk, sizeof(pmk));
+	if (mode != 2)
+		CCKeyDerivationPBKDF(kCCPBKDF2, pass, plen, (const uint8_t *)ssid,
+				     slen, kCCPRFHmacAlgSHA1, 4096, pmk, sizeof(pmk));
 	memset(pass, 0, sizeof(pass));
 
 	CFStringRef kSsid = CFSTR("SSID"), kPmk = CFSTR("PMK");
 	CFStringRef vSsid = CFStringCreateWithBytes(NULL, (const UInt8 *)ssid,
 						    (CFIndex)slen,
 						    kCFStringEncodingUTF8, false);
-	CFDataRef vPmk = CFDataCreate(NULL, pmk, sizeof(pmk));
+	CFDataRef vPmk = mode == 2 ? NULL : CFDataCreate(NULL, pmk, sizeof(pmk));
 	memset(pmk, 0, sizeof(pmk));
-	if (vSsid == NULL || vPmk == NULL) {
+	if (vSsid == NULL || (mode != 2 && vPmk == NULL)) {
 		fprintf(stderr, "Network name is not UTF-8.\n");
 		return 1;
 	}
 
 	const void *rk[] = { kSsid, kPmk };
 	const void *rv[] = { vSsid, vPmk };
-	CFDictionaryRef req = CFDictionaryCreate(NULL, rk, rv, 2,
+	CFDictionaryRef req = CFDictionaryCreate(NULL, rk, rv, mode == 2 ? 1 : 2,
 						 &kCFTypeDictionaryKeyCallBacks,
 						 &kCFTypeDictionaryValueCallBacks);
 	const void *k[] = { CFSTR("RTL Connect") };
@@ -188,7 +192,8 @@ static int cmd_connect(io_service_t s, const char *ssid, bool from_stdin)
 	rc = send_props(s, d);
 	CFRelease(d);
 	CFRelease(req);
-	CFRelease(vPmk);
+	if (vPmk != NULL)
+		CFRelease(vPmk);
 	CFRelease(vSsid);
 	if (rc != 0)
 		return rc;
@@ -249,6 +254,7 @@ static void usage(void)
 		"Usage:\n"
 		"  sudo rtlctl connect \"Network name\"\n"
 		"  pbpaste | sudo rtlctl connect \"Network name\" -\n"
+		"  sudo rtlctl connect \"Network name\" --open   (no password)\n"
 		"  sudo rtlctl disconnect\n"
 		"  rtlctl status\n"
 		"  rtlctl scan\n");
@@ -268,10 +274,13 @@ int main(int argc, char **argv)
 		return 1;
 
 	if (strcmp(argv[1], "connect") == 0 && argc == 3)
-		rc = cmd_connect(s, argv[2], false);
+		rc = cmd_connect(s, argv[2], 0);
 	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
 		 strcmp(argv[3], "-") == 0)
-		rc = cmd_connect(s, argv[2], true);
+		rc = cmd_connect(s, argv[2], 1);
+	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
+		 strcmp(argv[3], "--open") == 0)
+		rc = cmd_connect(s, argv[2], 2);
 	else if (strcmp(argv[1], "disconnect") == 0)
 		rc = cmd_disconnect(s);
 	else if (strcmp(argv[1], "status") == 0) {

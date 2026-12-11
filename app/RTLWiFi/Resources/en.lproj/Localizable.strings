@@ -59,7 +59,6 @@
 "Forget This Network" = "Forget This Network";
 "Out of range" = "Out of range";
 "%@ · channel %d" = "%@ · channel %d";
-"Open network: not supported yet" = "Open network: not supported yet";
 "Security not supported (WPA3 only, enterprise…)" = "Security not supported (WPA3 only, enterprise…)";
 "Security" = "Security";
 "WPA2 Personal (AES-CCMP)" = "WPA2 Personal (AES-CCMP)";
@@ -108,3 +107,4 @@
 "%d (%@, %d MHz)" = "%d (%@, %d MHz)";
 "%d Mb/s" = "%d Mb/s";
 "Wi-Fi standard" = "Wi-Fi standard";
+"None" = "None";

@@ -91,6 +91,7 @@ private:
     char reqSsid[33] {};
     uint8_t reqSsidLen {0};
     uint8_t reqPmk[32] {};
+    bool reqOpen {false};
     bool reqDisconnect {false};
     volatile bool coreReady {false};
 

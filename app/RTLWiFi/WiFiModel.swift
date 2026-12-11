@@ -230,9 +230,17 @@ final class WiFiModel: ObservableObject {
 
     private var silentPending = false
 
+    private func isOpen(_ ssid: String) -> Bool {
+        status.networks.first { $0.ssid == ssid }?.security == .open
+    }
+
     private func offerRetry(ssid: String, reason: String) {
         if silentPending {
             silentPending = false
+            return
+        }
+        if isOpen(ssid) {
+            Prompts.alert(L("Could not join “%@”", ssid), reason)
             return
         }
         if Prompts.failure(ssid: ssid, reason: reason),
@@ -247,16 +255,24 @@ final class WiFiModel: ObservableObject {
         if status.link == .connected && status.linkSSID == ssid { return }
         if !wifiEnabled { wifiEnabled = true }
         userDisconnected = false
-        if let pw = Keychain.password(ssid) {
+        if isOpen(ssid) {
+            startConnect(ssid: ssid, password: nil, remember: false, typed: false)
+        } else if let pw = Keychain.password(ssid) {
             startConnect(ssid: ssid, password: pw, remember: false, typed: false)
         } else if let (pw, remember) = Prompts.password(ssid: ssid, retry: false) {
             startConnect(ssid: ssid, password: pw, remember: remember, typed: true)
         }
     }
 
-    private func startConnect(ssid: String, password: String, remember: Bool, typed: Bool) {
-        guard let pmk = derivePMK(password: password, ssid: ssid) else { return }
-        let kr = Kext.connect(ssid: ssid, pmk: pmk)
+    /// password nil: open network.
+    private func startConnect(ssid: String, password: String?, remember: Bool, typed: Bool) {
+        let kr: kern_return_t
+        if let password = password {
+            guard let pmk = derivePMK(password: password, ssid: ssid) else { return }
+            kr = Kext.connect(ssid: ssid, pmk: pmk)
+        } else {
+            kr = Kext.connectOpen(ssid: ssid)
+        }
         switch kr {
         case KERN_SUCCESS:
             silentPending = false
