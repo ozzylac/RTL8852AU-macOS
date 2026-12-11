@@ -8,7 +8,7 @@ Licence : GPL-2.0 (comme le pilote d'origine).
 ## État
 
 - [x] Étape 1 : le kext s'attache à la clé et publie ses descripteurs USB dans ioreg (`ioreg -r -c RTL8852AU -l`)
-- [ ] Étape 2 : couche USB (lectures/écritures de registres)
+- [x] Étape 2 : couche USB (lectures/écritures de registres) — chip id 0x50 lu sur la clé
 - [ ] Étape 3 : chargement du firmware, initialisation de la puce
 - [ ] Étape 4 : scan
 - [ ] Étape 5 : connexion WPA2

@@ -2,8 +2,9 @@
 //  RTL8852AU.cpp
 //  RTL8852AU-macOS
 //
-//  Étape 1 : s'attacher à l'interface 0 de la clé et afficher ses
-//  descripteurs USB dans les logs. Aucun accès à la puce pour l'instant.
+//  Étape 1 : s'attacher à l'interface 0 de la clé et publier ses
+//  descripteurs USB dans le registre IOKit.
+//  Étape 2 : lire les registres d'identification de la puce (lecture seule).
 //
 //  SPDX-License-Identifier: GPL-2.0-only
 //
@@ -60,7 +61,15 @@ bool RTL8852AU::start(IOService *provider)
         return false;
     }
 
+    if (!io.init(interface)) {
+        LOG("impossible d'initialiser la couche USB");
+        interface->close(this);
+        interface = nullptr;
+        return false;
+    }
+
     logDescriptors();
+    probeChip();
 
     registerService();
     return true;
@@ -69,6 +78,8 @@ bool RTL8852AU::start(IOService *provider)
 void RTL8852AU::stop(IOService *provider)
 {
     LOG("stop");
+
+    io.free();
 
     if (interface != nullptr) {
         interface->close(this);
@@ -85,12 +96,50 @@ bool RTL8852AU::didTerminate(IOService *provider, IOOptionBits options, bool *de
 {
     LOG("didTerminate");
 
+    io.detach();
+
     if (interface != nullptr) {
         interface->close(this);
         interface = nullptr;
     }
 
     return IOService::didTerminate(provider, options, defer);
+}
+
+// Registres lus par mac_ax.c avant la mise sous tension (phl/hal_g6/mac/mac_reg.h).
+#define R_AX_SYS_CFG1       0x00F0
+#define B_AX_CHIP_VER_SH    12
+#define B_AX_CHIP_VER_MSK   0xf
+#define R_AX_SYS_CHIPINFO   0x00FC
+#define CHIP_ID_HW_DEF_8852A 0x50
+
+void RTL8852AU::probeChip()
+{
+    uint8_t chipId = 0;
+    uint32_t cfg1 = 0;
+
+    IOReturn ret = io.read8(R_AX_SYS_CHIPINFO, &chipId);
+    setProperty("RTL IO Status", static_cast<unsigned long long>(ret), 32);
+    if (ret != kIOReturnSuccess) {
+        LOG("lecture de R_AX_SYS_CHIPINFO impossible : 0x%x", ret);
+        return;
+    }
+
+    ret = io.read32(R_AX_SYS_CFG1, &cfg1);
+    if (ret != kIOReturnSuccess) {
+        LOG("lecture de R_AX_SYS_CFG1 impossible : 0x%x", ret);
+        return;
+    }
+
+    uint8_t cv = (cfg1 >> B_AX_CHIP_VER_SH) & B_AX_CHIP_VER_MSK;
+
+    LOG("chip id 0x%02x (%s), SYS_CFG1 0x%08x, cut version %u",
+        chipId, chipId == CHIP_ID_HW_DEF_8852A ? "RTL8852A" : "inconnu", cfg1, cv);
+
+    setProperty("RTL Chip ID", chipId, 8);
+    setProperty("RTL Chip Is 8852A", chipId == CHIP_ID_HW_DEF_8852A);
+    setProperty("RTL SYS_CFG1", cfg1, 32);
+    setProperty("RTL Cut Version", cv, 8);
 }
 
 void RTL8852AU::logDescriptors()

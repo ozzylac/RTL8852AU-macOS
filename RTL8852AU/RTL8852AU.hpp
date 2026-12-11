@@ -14,6 +14,8 @@
 #include <IOKit/IOService.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
 
+#include "RtlUsbIo.hpp"
+
 class RTL8852AU : public IOService {
     OSDeclareDefaultStructors(RTL8852AU)
 
@@ -24,8 +26,10 @@ public:
 
 private:
     void logDescriptors();
+    void probeChip();
 
     IOUSBHostInterface *interface {nullptr};
+    RtlUsbIo io;
 };
 
 #endif /* RTL8852AU_hpp */

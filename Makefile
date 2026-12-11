@@ -28,7 +28,7 @@ CXXFLAGS := $(COMMON) -fapple-kext -std=gnu++17 -fno-rtti -fno-exceptions -nostd
 LDFLAGS  := $(ARCH) -nostdlib -Xlinker -kext -Xlinker -export_dynamic \
             -L$(SDK_DIR)/Library/x86_64 -lkmod -lcc_kext
 
-OBJS     := $(BUILD)/obj/RTL8852AU.o $(BUILD)/obj/kmod_info.o
+OBJS     := $(BUILD)/obj/RTL8852AU.o $(BUILD)/obj/RtlUsbIo.o $(BUILD)/obj/kmod_info.o
 BUNDLE   := $(BUILD)/$(KEXT).kext
 
 .PHONY: all clean
