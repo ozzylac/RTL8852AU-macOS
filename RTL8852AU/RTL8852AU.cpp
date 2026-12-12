@@ -402,6 +402,21 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     if (reqLock == nullptr || connectCall == nullptr)
         return kIOReturnNotReady;
 
+    if (OSString *cc = OSDynamicCast(OSString, dict->getObject("RTL Country"))) {
+        // Two-letter country (ISO 3166) for the regulatory rules.
+        if (cc->getLength() != 2)
+            return kIOReturnBadArgument;
+        if (!coreReady || sleeping)
+            return kIOReturnNotReady;
+        const char *c = cc->getCStringNoCopy();
+        char up[2] = { static_cast<char>(c[0] & ~0x20), static_cast<char>(c[1] & ~0x20) };
+        if (!rtw_macos_core_set_country(&core, up))
+            return kIOReturnUnsupported;
+        LOG("country %c%c", up[0], up[1]);
+        scheduleStatus();
+        return kIOReturnSuccess;
+    }
+
     if (dict->getObject("RTL Scan") != nullptr) {
         // While connected the scan comes back to the AP's channel between
         // channels; while connecting, the connection runs its own scan.
@@ -555,6 +570,15 @@ void RTL8852AU::publishLink()
     setProperty("RTL Link Mode", rtw_macos_core_link_mode(&core));
     setProperty("RTL Link Open", static_cast<bool>(core.link_open));
     setProperty("RTL Link Rate", rtw_macos_core_link_rate(&core), 32);
+    {
+        int32_t rssi;
+        uint32_t txRate, retry;
+        rtw_macos_core_link_live(&core, &rssi, &txRate, &retry);
+        setProperty("RTL Link RSSI", static_cast<unsigned long long>(
+                    static_cast<int64_t>(rssi)), 32);
+        setProperty("RTL Link TX Rate", txRate, 32);
+        setProperty("RTL Link Retry", retry, 32);
+    }
     setProperty("RTL Link Width", 20u << core.link_bw, 32);
     setProperty("RTL Link Streams", core.link_nss, 8);
     setProperty("RTL TX Aggregation", static_cast<bool>(core.tx_agg));
@@ -788,6 +812,14 @@ void RTL8852AU::publishCore()
     setProperty("RTL Scan Current Channel", core.cur_scan_ch, 8);
     setProperty("RTL Scan Time ms", core.scan_time_ms, 32);
     setProperty("RTL Scan Null Frames", core.scan_null_tx, 32);
+    {
+        uint8_t domain;
+        char country[3];
+        rtw_macos_core_regulation(&core, &domain, country);
+        setProperty("RTL Regulatory Domain", domain, 8);
+        setProperty("RTL Regulatory Domain EFUSE", core.regd_efuse, 8);
+        setProperty("RTL Country", country);
+    }
     setProperty("RTL Scan Null Calls", core.scan_null_calls, 32);
     setProperty("RTL Role State", rtw_macos_core_role_state(&core), 8);
     setProperty("RTL RX Packets", core.rx_pkts, 32);

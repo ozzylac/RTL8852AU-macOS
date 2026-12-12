@@ -58,6 +58,7 @@ struct rtw_macos_bss {
 	uint8_t ht_op[22];          /* element 61 body */
 	uint8_t vht_cap[12];        /* element 191 body */
 	uint8_t vht_op[5];          /* element 192 body */
+	uint8_t he_cap[21];         /* element 255/35 body: MAC 6, PHY 11, MCS <= 80 MHz 4 */
 };
 
 #define RTW_MACOS_BSS_HT     0x01
@@ -65,6 +66,7 @@ struct rtw_macos_bss {
 #define RTW_MACOS_BSS_VHT    0x04
 #define RTW_MACOS_BSS_VHTOP  0x08
 #define RTW_MACOS_BSS_WMM    0x10
+#define RTW_MACOS_BSS_HE     0x20
 
 /* Step 5: connection state */
 enum rtw_macos_link_state {
@@ -114,6 +116,8 @@ struct rtw_macos_core {
 	uint32_t scan_time_ms;
 	uint32_t scan_result;
 	uint32_t scan_count;
+	uint8_t regd_efuse;             /* domain written in the adapter */
+	char country[3];                /* set by the app, "" if none */
 	uint8_t scan_keep_list;         /* scan while connected */
 	uint32_t scan_null_tx;          /* null frames sent for scans */
 	uint32_t scan_null_calls;       /* PHL requests for them */
@@ -179,6 +183,8 @@ struct rtw_macos_core {
 
 	/* --- 802.11n/ac --- */
 	uint8_t link_open;              /* open network: no encryption */
+	uint8_t link_he;                /* 802.11ax */
+	uint8_t he_off;                 /* 802.11ax refused once: not for this connection */
 	uint8_t link_qos;               /* WMM: QoS data frames */
 	uint8_t link_ht;
 	uint8_t link_vht;
@@ -231,6 +237,14 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const uint8_t *eth,
 uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core);
 // "802.11ac", "802.11n" or "802.11a/g".
 const char *rtw_macos_core_link_mode(struct rtw_macos_core *core);
+// Live signal (dBm, 0 = unknown), current TX rate (100 kb/s, 0 = unknown)
+// and retry ratio (%).
+void rtw_macos_core_link_live(struct rtw_macos_core *core, int32_t *rssi_dbm,
+			      uint32_t *tx_rate, uint32_t *retry_pct);
+// Country (ISO 3166 "FR") for the regulatory rules; false if unknown.
+bool rtw_macos_core_set_country(struct rtw_macos_core *core, const char cc[2]);
+void rtw_macos_core_regulation(struct rtw_macos_core *core, uint8_t *domain,
+			       char country[3]);
 // Null data frame to the AP, power-save bit = ps (scan while connected).
 int rtw_macos_core_send_null(struct rtw_macos_core *core, bool ps);
 // PHL role link state (MLME_NO_LINK 0, LINKING 1, LINKED 2), 255 if none.

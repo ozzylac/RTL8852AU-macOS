@@ -43,6 +43,7 @@ struct bss_ies {
 	u8 ht_op[22];
 	u8 vht_cap[12];
 	u8 vht_op[5];
+	u8 he_cap[21];
 };
 
 static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
@@ -85,6 +86,7 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		memcpy(b->ht_op, ies->ht_op, sizeof(b->ht_op));
 		memcpy(b->vht_cap, ies->vht_cap, sizeof(b->vht_cap));
 		memcpy(b->vht_op, ies->vht_op, sizeof(b->vht_op));
+		memcpy(b->he_cap, ies->he_cap, sizeof(b->he_cap));
 		b->seen++;
 		b->scan_gen = core->scan_count;
 	}
@@ -146,6 +148,10 @@ static void parse_mgmt(struct rtw_macos_core *core, const u8 *frame, u32 len,
 		} else if (ie[0] == 192 && ie[1] >= 5) {
 			memcpy(ies.vht_op, ie + 2, 5);
 			ies.flags |= RTW_MACOS_BSS_VHTOP;
+		} else if (ie[0] == 255 && ie[1] >= 22 && ie[2] == 35) {
+			/* HE Capabilities (extension 35) */
+			memcpy(ies.he_cap, ie + 3, 21);
+			ies.flags |= RTW_MACOS_BSS_HE;
 		} else if (ie[0] == 221 && ie[1] >= 7 && ie[2] == 0x00 &&
 			   ie[3] == 0x50 && ie[4] == 0xf2 && ie[5] == 0x02 &&
 			   ie[6] <= 1) {
@@ -354,6 +360,20 @@ u32 rtw_macos_core_start(struct rtw_macos_core *core, void *drv_priv,
 		rtw_phl_cmd_set_ch_bw(WROLE(core), &WROLE(core)->chandef, false,
 				      PHL_CMD_WAIT, 0);
 
+	/* Regulatory domain written in the adapter (like the Linux core);
+	 * the app then sets the Mac's country. DFS channels: listen only. */
+	{
+		struct phl_info_t *pi = core->phl;
+		struct rtw_hal_com_t *hc = rtw_hal_get_halcom(pi->hal);
+
+		core->regd_efuse = hc != NULL ? hc->dev_hw_cap.domain : 0xff;
+		rtw_phl_regulation_set_capability(core->phl, CAPABILITY_2GHZ |
+						  CAPABILITY_5GHZ | CAPABILITY_DFS);
+		if (rtw_phl_valid_regulation_domain(core->regd_efuse))
+			rtw_phl_regulation_set_domain(core->phl, core->regd_efuse,
+						      REGU_RSN_EFUSE);
+	}
+
 	core->step = RTW_MACOS_CORE_READY;
 	core->status = RTW_PHL_STATUS_SUCCESS;
 	return RTW_PHL_STATUS_SUCCESS;
@@ -542,6 +562,47 @@ static struct rtw_phl_scan_ops scan_ops = {
 	.scan_issue_null_data = scan_issue_null_data_cb,
 };
 
+bool rtw_macos_core_set_country(struct rtw_macos_core *core, const char cc[2])
+{
+	char c[2] = { cc[0], cc[1] };
+
+	if (core->phl == NULL || core->step != RTW_MACOS_CORE_READY)
+		return false;
+	if (!rtw_phl_regulation_set_country(core->phl, c, REGU_RSN_MANUAL))
+		return false;
+	core->country[0] = c[0];
+	core->country[1] = c[1];
+	core->country[2] = '\0';
+	return true;
+}
+
+void rtw_macos_core_regulation(struct rtw_macos_core *core, uint8_t *domain,
+			       char country[3])
+{
+	struct rtw_regulation_info info;
+
+	*domain = 0xff;
+	memcpy(country, core->country, 3);
+	if (core->phl == NULL)
+		return;
+	memset(&info, 0, sizeof(info));
+	if (rtw_phl_query_regulation_info(core->phl, &info))
+		*domain = info.domain_code;
+}
+
+/* Channel allowed in the current regulatory domain (all if none set). */
+static bool scan_ch_allowed(struct rtw_macos_core *core, enum band_type band,
+			    u8 ch)
+{
+	struct rtw_regulation_info info;
+
+	memset(&info, 0, sizeof(info));
+	if (!rtw_phl_query_regulation_info(core->phl, &info) ||
+	    !rtw_phl_valid_regulation_domain(info.domain_code))
+		return true;
+	return rtw_phl_regulation_valid_channel(core->phl, band, ch, 0);
+}
+
 u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 {
 	struct rtw_phl_scan_param *param;
@@ -565,19 +626,29 @@ u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 		return RTW_PHL_STATUS_RESOURCE;
 	}
 
-	for (i = 0; i < n2; i++, n++) {
+	for (i = 0; i < n2; i++) {
+		if (!scan_ch_allowed(core, BAND_ON_24G, scan_channels_2g[i]))
+			continue;
 		param->ch[n].channel = scan_channels_2g[i];
 		param->ch[n].bw = CHANNEL_WIDTH_20;
 		param->ch[n].duration = SCAN_CH_DWELL_MS;
 		param->ch[n].type = RTW_PHL_SCAN_PASSIVE;
 		param->ch[n].scan_mode = NORMAL_SCAN_MODE;
+		n++;
 	}
-	for (i = 0; i < n5; i++, n++) {
+	for (i = 0; i < n5; i++) {
+		if (!scan_ch_allowed(core, BAND_ON_5G, scan_channels_5g[i]))
+			continue;
 		param->ch[n].channel = scan_channels_5g[i];
 		param->ch[n].bw = CHANNEL_WIDTH_20;
 		param->ch[n].duration = SCAN_CH_DWELL_MS;
 		param->ch[n].type = RTW_PHL_SCAN_PASSIVE;
 		param->ch[n].scan_mode = NORMAL_SCAN_MODE;
+		n++;
+	}
+	if (n == 0) {
+		scan_free(param);
+		return RTW_PHL_STATUS_FAILURE;
 	}
 	param->ch_num = (u8)n;
 	param->ops = &scan_ops;

@@ -2,6 +2,9 @@
 # Builds the kext with the Xcode toolchain and MacKernelSDK.
 #
 #   make            -> build/RTL8852AU.kext
+#   make app        -> build/RTL Wi-Fi.app
+#   make rtlctl     -> build/rtlctl
+#   make pkg        -> build/RTL-WiFi-<version>.pkg (app + rtlctl)
 #   make clean
 
 KEXT     := RTL8852AU
@@ -37,6 +40,7 @@ MAC      := $(RTL)/hal_g6/mac
 RTL_CFLAGS := $(COMMON) -std=gnu11 \
             -DPHL_PLATFORM_MACOS -DCONFIG_RTL8852A -DCONFIG_USB_HCI -DCONFIG_PHL_ARCH \
             -DCONFIG_CMD_DISP -DCONFIG_WIFI_6 -DUSE_TRUE_PHY -DCONFIG_RX_PSTS_PER_PKT \
+            -DCONFIG_USB_TX_AGGREGATION -DCONFIG_USB_RX_AGGREGATION \
             -include $(SRC_DIR)/osdep/rtw_macos_types.h -I$(SRC_DIR)/osdep \
             -I$(RTL) -I$(RTL)/hal_g6 -I$(MAC) \
             -Wno-pointer-sign -Wno-sign-conversion -Wno-unused-variable \
@@ -122,4 +126,22 @@ $(BUILD)/RTLWiFi.stamp: $(APP_SRCS) $(APP_STRINGS) app/RTLWiFi/Info.plist
 	codesign --force --sign - "$(APP)"
 	@touch $@
 
-.PHONY: app rtlctl
+# Installer: the app in /Applications and rtlctl in /usr/local/bin.
+# The kext is not in it: it goes into EFI/OC/Kexts (see the README).
+PKG := $(BUILD)/RTL-WiFi-$(VERSION).pkg
+
+pkg: app rtlctl
+	rm -rf $(BUILD)/pkgroot $(BUILD)/RTLWiFi-component.pkg "$(PKG)"
+	mkdir -p $(BUILD)/pkgroot/Applications $(BUILD)/pkgroot/usr/local/bin
+	cp -R "$(APP)" $(BUILD)/pkgroot/Applications/
+	cp $(BUILD)/rtlctl $(BUILD)/pkgroot/usr/local/bin/
+	pkgbuild --analyze --root $(BUILD)/pkgroot $(BUILD)/components.plist
+	plutil -replace 0.BundleIsRelocatable -bool NO $(BUILD)/components.plist
+	pkgbuild --root $(BUILD)/pkgroot --identifier io.github.ozzylac.RTLWiFi.pkg \
+		--component-plist $(BUILD)/components.plist \
+		--version $(VERSION) --install-location / --scripts tools/pkg/scripts \
+		$(BUILD)/RTLWiFi-component.pkg
+	productbuild --package $(BUILD)/RTLWiFi-component.pkg "$(PKG)"
+	rm -rf $(BUILD)/pkgroot $(BUILD)/RTLWiFi-component.pkg $(BUILD)/components.plist
+
+.PHONY: app rtlctl pkg

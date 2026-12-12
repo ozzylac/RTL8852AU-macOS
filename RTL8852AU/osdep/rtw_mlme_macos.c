@@ -94,6 +94,8 @@ static void link_pick_mode(struct rtw_macos_core *core, enum chan_offset *off)
 	core->link_ht = (core->link_qos && (b->flags & RTW_MACOS_BSS_HT)) ? 1 : 0;
 	core->link_vht = (core->link_ht && is_5g(core) &&
 			  (b->flags & RTW_MACOS_BSS_VHT)) ? 1 : 0;
+	core->link_he = (core->link_ht && !core->he_off &&
+			 (b->flags & RTW_MACOS_BSS_HE)) ? 1 : 0;
 	core->link_bw = CHANNEL_WIDTH_20;
 	core->link_nss = 1;
 	core->link_sgi = 0;
@@ -122,6 +124,76 @@ static void link_pick_mode(struct rtw_macos_core *core, enum chan_offset *off)
 		core->link_sgi = (ht_info & 0x0020) ? 1 : 0;
 }
 
+/* Live link quality: signal (dBm, 0 = unknown) and the rate the firmware
+ * rate adaptation is using right now (100 kb/s units, 0 = no report yet). */
+void rtw_macos_core_link_live(struct rtw_macos_core *core, int32_t *rssi_dbm,
+			      uint32_t *tx_rate, uint32_t *retry_pct)
+{
+	/* data bits per subcarrier x coding rate, x6 (integer), MCS 0..11 */
+	static const u16 k3[12] = { 3, 6, 9, 12, 18, 24, 27, 30, 36, 40, 45, 50 };
+	static const u16 legacy[12] = { 10, 20, 55, 110, 60, 90, 120, 180, 240,
+					360, 480, 540 };
+	static const u16 nsd_vht[4] = { 52, 108, 234, 468 };
+	static const u16 nsd_he[4] = { 234, 468, 980, 1960 };
+	struct rtw_phl_stainfo_t *sta = APSTA(core);
+	struct rtw_rate_info *rt;
+	u32 mcs, nss, bw, sym, rate = 0;
+	u8 r;
+	u32 i;
+
+	*rssi_dbm = 0;
+	*tx_rate = 0;
+	*retry_pct = 0;
+	if (core->link_state != RTW_MACOS_LINK_CONNECTED || sta == NULL ||
+	    sta->hal_sta == NULL)
+		return;
+
+	r = rtw_phl_get_sta_rssi(sta);
+	if (r != 0 && r <= 110)
+		*rssi_dbm = (int32_t)r - 110;
+	if (*rssi_dbm == 0) {
+		/* no data yet: last beacon from the AP */
+		rtw_macos_mutex_lock(core->bss_lock);
+		for (i = 0; i < core->bss_num; i++)
+			if (memcmp(core->bss[i].bssid, core->link_bss.bssid, 6) == 0)
+				*rssi_dbm = core->bss[i].rssi_dbm;
+		rtw_macos_mutex_unlock(core->bss_lock);
+	}
+
+	rt = &sta->hal_sta->ra_info.rpt_rt_i;
+	*retry_pct = sta->hal_sta->ra_info.curr_retry_ratio;
+	bw = (u32)rt->bw & 3;
+	switch (rt->mode) {
+	case 0:		/* legacy: CCK 1..11, OFDM 6..54 */
+		if (rt->mcs_ss_idx < 12)
+			rate = legacy[rt->mcs_ss_idx];
+		break;
+	case 1:		/* HT: MCS 0..31, 8 per stream */
+		mcs = rt->mcs_ss_idx & 7;
+		nss = ((rt->mcs_ss_idx >> 3) & 3) + 1;
+		sym = rt->gi_ltf == RTW_GILTF_SGI_4XHE08 ? 36 : 40;	/* 0.1 us */
+		rate = nsd_vht[bw] * k3[mcs] * nss * 100 / (6 * sym);
+		break;
+	case 2:		/* VHT: stream - 1 in bits 4..6, MCS in bits 0..3 */
+		mcs = rt->mcs_ss_idx & 0xf;
+		nss = ((rt->mcs_ss_idx >> 4) & 7) + 1;
+		sym = rt->gi_ltf == RTW_GILTF_SGI_4XHE08 ? 36 : 40;	/* 0.1 us */
+		if (mcs < 10)
+			rate = nsd_vht[bw] * k3[mcs] * nss * 100 / (6 * sym);
+		break;
+	case 3:		/* HE: symbol 12.8 us + GI 0.8 / 1.6 / 3.2 */
+		mcs = rt->mcs_ss_idx & 0xf;
+		nss = ((rt->mcs_ss_idx >> 4) & 7) + 1;
+		sym = rt->gi_ltf == RTW_GILTF_LGI_4XHE32 ? 160 :
+		      (rt->gi_ltf == RTW_GILTF_2XHE16 ||
+		       rt->gi_ltf == RTW_GILTF_1XHE16) ? 144 : 136;
+		if (mcs < 12)
+			rate = nsd_he[bw] * k3[mcs] * nss * 100 / (6 * sym);
+		break;
+	}
+	*tx_rate = rate;
+}
+
 uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core)
 {
 	/* 1 stream, long GI / short GI */
@@ -130,8 +202,18 @@ uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core)
 	static const u16 vht80[2] = { 390, 433 };
 	u32 sgi = core->link_sgi ? 1 : 0, nss = core->link_nss ? core->link_nss : 1;
 
+	/* HE: 2 streams max here, MCS 11, 0.8 us GI */
+	static const u16 he20 = 143, he40 = 287, he80 = 600;
+
 	if (core->link_state != RTW_MACOS_LINK_CONNECTED)
 		return 0;
+	if (core->link_he) {
+		if (core->link_bw == CHANNEL_WIDTH_80)
+			return he80 * nss;
+		if (core->link_bw == CHANNEL_WIDTH_40)
+			return he40 * nss;
+		return he20 * nss;
+	}
 	if (core->link_vht) {
 		if (core->link_bw == CHANNEL_WIDTH_80)
 			return vht80[sgi] * nss;
@@ -146,6 +228,8 @@ uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core)
 
 const char *rtw_macos_core_link_mode(struct rtw_macos_core *core)
 {
+	if (core->link_he)
+		return "802.11ax";
 	if (core->link_vht)
 		return "802.11ac";
 	if (core->link_ht)
@@ -599,7 +683,7 @@ static int send_deauth(struct rtw_macos_core *core, u16 reason)
 static int send_assoc(struct rtw_macos_core *core)
 {
 	struct rtw_macos_bss *b = &core->link_bss;
-	u8 f[24 + 4 + 34 + 10 + 6 + 24 + 28 + 14 + 9];
+	u8 f[24 + 4 + 34 + 10 + 6 + 24 + 28 + 14 + 9 + 24];
 	u32 n = mgmt_header(core, f, 0x00);
 	u16 cap = (core->link_open ? 0x0001 : 0x0011) |	/* ESS, Privacy */
 		  (b->capability & 0x0420);		/* short preamble/slot */
@@ -663,6 +747,21 @@ static int send_assoc(struct rtw_macos_core *core)
 		put_le16(f + n + 8, 0xfffa);	/* TX MCS map */
 		put_le16(f + n + 10, 0);
 		n += 12;
+	}
+	if (core->link_he) {
+		/* HE Capabilities: no optional MAC feature; PHY: 40/80 MHz on
+		 * 5 GHz, LDPC, nominal packet padding 16 us (no PPE
+		 * thresholds); MCS 0-11 on 2 streams. */
+		f[n++] = 255;
+		f[n++] = 22;
+		f[n++] = 35;
+		memset(f + n, 0, 21);
+		f[n + 6] = is_5g(core) ? 0x04 : 0x00;	/* B1-B7 width set */
+		f[n + 7] = 0x20;			/* B13 LDPC */
+		f[n + 15] = 0x80;			/* B78-79 padding 16 us */
+		put_le16(f + n + 17, 0xfffa);		/* RX MCS <= 80 MHz */
+		put_le16(f + n + 19, 0xfffa);		/* TX MCS <= 80 MHz */
+		n += 21;
 	}
 	if (core->link_qos) {
 		static const u8 wmm[9] = { 221, 7, 0x00, 0x50, 0xf2, 0x02, 0x00,
@@ -1119,6 +1218,32 @@ static enum rtw_phl_status link_connected(struct rtw_macos_core *core)
 		sta->asoc_cap.nss_tx = core->link_nss;
 	}
 
+	if (core->link_he) {
+		const u8 *phy = b->he_cap + 6;
+		u16 rx = get_le16(b->he_cap + 17) | 0xfff0;	/* 2 streams max */
+		u16 tx = get_le16(b->he_cap + 19) | 0xfff0;
+
+		sta->wmode |= WLAN_MD_11AX;
+		sta->asoc_cap.he_ldpc = (phy[1] & 0x20) ? 1 : 0;
+		sta->asoc_cap.stbc_he_rx = 0;
+		sta->asoc_cap.er_su = 0;
+		sta->asoc_cap.dcm_max_const_rx = 0;
+		sta->asoc_cap.dcm_max_const_tx = 0;
+		/* 4x HE-LTF + 3.2 us and 2x HE-LTF + 1.6 us are mandatory;
+		 * 1x HE-LTF + 0.8 us (B14) and 4x HE-LTF + 0.8 us (B58). */
+		sta->asoc_cap.ltf_gi = BIT(0) | BIT(2) |
+				       ((phy[1] & 0x40) ? BIT(5) : 0) |
+				       ((phy[7] & 0x04) ? BIT(1) : 0);
+		memset(sta->asoc_cap.he_rx_mcs, 0xff, sizeof(sta->asoc_cap.he_rx_mcs));
+		memset(sta->asoc_cap.he_tx_mcs, 0xff, sizeof(sta->asoc_cap.he_tx_mcs));
+		put_le16(sta->asoc_cap.he_rx_mcs, rx);
+		put_le16(sta->asoc_cap.he_tx_mcs, tx);
+		if ((rx & 0x000c) == 0x000c)
+			core->link_nss = 1;
+		sta->asoc_cap.nss_rx = core->link_nss;
+		sta->asoc_cap.nss_tx = core->link_nss;
+	}
+
 	st = rtw_phl_cmd_update_media_status(core->phl, sta, sta->mac_addr, true,
 					     PHL_CMD_WAIT, CMD_TIMEOUT_MS);
 	if (st != RTW_PHL_STATUS_SUCCESS)
@@ -1533,6 +1658,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	core->gkey_rx_len = 0;
 	rtw_macos_mutex_unlock(core->bss_lock);
 	memset(&core->link_bss, 0, sizeof(core->link_bss));
+	core->he_off = 0;
 	open = pmk == NULL;
 	core->link_open = open ? 1 : 0;
 	if (open)
@@ -1603,6 +1729,21 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 		}
 		if (err == RTW_MACOS_LERR_NONE)
 			break;
+
+		/* 802.11ax refused by the AP: same AP again in 802.11ac. */
+		if (core->link_he && !core->he_off && !core->link_abort &&
+		    (err == RTW_MACOS_LERR_ASSOC_REFUSED ||
+		     err == RTW_MACOS_LERR_ASSOC_TIMEOUT)) {
+			rtw_macos_log("connect: 802.11ax refused (error %u), "
+				      "again without it", err);
+			core->he_off = 1;
+			memcpy(pmk_keep, core->pmk, sizeof(pmk_keep));
+			link_teardown(core, true);
+			memcpy(core->pmk, pmk_keep, sizeof(pmk_keep));
+			memset(pmk_keep, 0, sizeof(pmk_keep));
+			core->link_status = 0;
+			continue;
+		}
 
 		/* Hidden network: wrong AP (other name)? Try the next one. */
 		if (!hidden || core->link_abort || ntried + 1 >= HIDDEN_TRIES)

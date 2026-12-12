@@ -94,12 +94,24 @@ static void print_status(io_service_t s)
 	if (get_str(s, "RTL BSD Name", bsd, sizeof(bsd)))
 		printf("Interface   : %s (%s)\n", bsd,
 		       get_num(s, "RTL Net Enabled") == 1 ? "active" : "inactive");
+	{
+		char cc[8] = "";
+		get_str(s, "RTL Country", cc, sizeof(cc));
+		printf("Region      : %s (domain 0x%02lx, adapter 0x%02lx)\n",
+		       cc[0] ? cc : "not set", get_num(s, "RTL Regulatory Domain"),
+		       get_num(s, "RTL Regulatory Domain EFUSE"));
+	}
 	if (get_num(s, "RTL Link Rate") > 0) {
 		char mode[32] = "";
 		get_str(s, "RTL Link Mode", mode, sizeof(mode));
 		printf("Mode        : %s, %ld MHz, %ld stream(s), up to %ld Mb/s\n",
 		       mode, get_num(s, "RTL Link Width"),
 		       get_num(s, "RTL Link Streams"), get_num(s, "RTL Link Rate"));
+		long rssi = (long)(int)get_num(s, "RTL Link RSSI");
+		long txr = get_num(s, "RTL Link TX Rate");
+		if (rssi < 0 || txr > 0)
+			printf("Live        : %ld dBm, %ld.%ld Mb/s now, %ld %% retries\n",
+			       rssi, txr / 10, txr % 10, get_num(s, "RTL Link Retry"));
 		printf("Aggregation : TX %s, RX sessions 0x%lx, %ld A-MSDU received\n",
 		       get_num(s, "RTL TX Aggregation") ? "on" : "off",
 		       get_num(s, "RTL RX BA Sessions"), get_num(s, "RTL RX AMSDU"));
@@ -273,6 +285,26 @@ static int cmd_scan(io_service_t s)
 	return 0;
 }
 
+static int cmd_country(io_service_t s, const char *cc)
+{
+	if (strlen(cc) != 2) {
+		fprintf(stderr, "Country: two letters, e.g. FR.\n");
+		return 1;
+	}
+	CFStringRef v = CFStringCreateWithCString(NULL, cc, kCFStringEncodingASCII);
+	const void *k[] = { CFSTR("RTL Country") };
+	const void *val[] = { v };
+	CFDictionaryRef d = CFDictionaryCreate(NULL, k, val, 1,
+					       &kCFTypeDictionaryKeyCallBacks,
+					       &kCFTypeDictionaryValueCallBacks);
+	int rc = send_props(s, d);
+	CFRelease(d);
+	CFRelease(v);
+	if (rc == 0)
+		printf("Country set to %s.\n", cc);
+	return rc;
+}
+
 static void usage(void)
 {
 	fprintf(stderr,
@@ -281,6 +313,7 @@ static void usage(void)
 		"  pbpaste | sudo rtlctl connect \"Network name\" -\n"
 		"  sudo rtlctl connect \"Network name\" --open   (no password)\n"
 		"  sudo rtlctl disconnect\n"
+		"  sudo rtlctl country FR\n"
 		"  rtlctl status\n"
 		"  rtlctl scan\n");
 }
@@ -306,6 +339,8 @@ int main(int argc, char **argv)
 	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
 		 strcmp(argv[3], "--open") == 0)
 		rc = cmd_connect(s, argv[2], 2);
+	else if (strcmp(argv[1], "country") == 0 && argc == 3)
+		rc = cmd_country(s, argv[2]);
 	else if (strcmp(argv[1], "disconnect") == 0)
 		rc = cmd_disconnect(s);
 	else if (strcmp(argv[1], "status") == 0) {

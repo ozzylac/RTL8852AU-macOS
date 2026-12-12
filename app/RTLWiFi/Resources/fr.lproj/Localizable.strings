@@ -116,3 +116,14 @@
 "Invalid network name" = "Nom de réseau invalide";
 "A network name is 1 to 32 bytes long." = "Un nom de réseau fait de 1 à 32 octets.";
 "Other…" = "Autre…";
+"Current rate" = "Débit actuel";
+"%@ Mb/s" = "%@ Mb/s";
+"Excellent" = "Excellent";
+"Good" = "Bon";
+"Fair" = "Moyen";
+"Weak" = "Faible";
+"Update Available (%@)…" = "Mise à jour disponible (%@)…";
+"Check for updates" = "Rechercher les mises à jour";
+"Version %@ is available." = "La version %@ est disponible.";
+"Download" = "Télécharger";
+"Country" = "Pays";

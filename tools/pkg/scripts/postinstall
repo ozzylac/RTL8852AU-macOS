@@ -1,0 +1,8 @@
+#!/bin/sh
+# RTL Wi-Fi installer: start the menu-bar app for the user who installed it.
+user=$(stat -f %Su /dev/console)
+if [ -n "$user" ] && [ "$user" != "root" ]; then
+    pkill -x RTLWiFi 2>/dev/null
+    sudo -u "$user" open "/Applications/RTL Wi-Fi.app" 2>/dev/null
+fi
+exit 0

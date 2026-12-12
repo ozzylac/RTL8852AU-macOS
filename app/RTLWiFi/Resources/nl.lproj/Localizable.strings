@@ -116,3 +116,14 @@
 "Invalid network name" = "Ongeldige netwerknaam";
 "A network name is 1 to 32 bytes long." = "Een netwerknaam is 1 tot 32 bytes lang.";
 "Other…" = "Ander…";
+"Current rate" = "Huidige snelheid";
+"%@ Mb/s" = "%@ Mbit/s";
+"Excellent" = "Uitstekend";
+"Good" = "Goed";
+"Fair" = "Redelijk";
+"Weak" = "Zwak";
+"Update Available (%@)…" = "Update beschikbaar (%@)…";
+"Check for updates" = "Zoeken naar updates";
+"Version %@ is available." = "Versie %@ is beschikbaar.";
+"Download" = "Downloaden";
+"Country" = "Land";

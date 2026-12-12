@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }
         model.start()
+        Updater.shared.start()
         updateIcon()
 
         // Opened by hand: show the window. At login: stay quiet.
@@ -110,6 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        if let v = Updater.shared.available {
+            menu.addItem(item(L("Update Available (%@)…", v), #selector(openUpdate)))
+        }
         menu.addItem(item(L("Wi-Fi Settings…"), #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(item(L("Quit RTL Wi-Fi"), #selector(quit), key: "q"))
@@ -152,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func disconnect() { model.disconnect() }
     @objc private func joinOther() { model.joinOther() }
+    @objc private func openUpdate() { NSWorkspace.shared.open(Updater.releasesPage) }
     @objc private func openSettings() { SettingsWindowController.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

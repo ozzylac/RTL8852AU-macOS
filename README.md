@@ -33,8 +33,18 @@ License: GPL-2.0, like the original Realtek driver.
 - Network scan, with signal strength and security type.
 - 802.11n/ac: 40/80 MHz, 2 spatial streams, A-MPDU aggregation both ways
   (~90 Mb/s download, ~30 Mb/s upload measured on a Freebox, 80 MHz).
+- 802.11ax (Wi-Fi 6) with access points that offer it, falling back to
+  802.11ac if the access point refuses (untested so far).
+- USB aggregation: several frames per USB transfer, both ways.
 - WPA2-Personal (AES-CCMP), 4-way handshake, group key rekeying.
 - Open networks (no password), untested so far.
+- Scan while connected, sleep (leaves the network cleanly, reconnects
+  after wake), hidden networks: untested so far.
+- Regulatory rules follow the Mac's region (channels, DFS channels are
+  listen-only).
+- Live signal strength and current rate in the app and `rtlctl status`.
+- The app checks GitHub once a day for a newer release (can be turned off;
+  nothing about the Mac is sent).
 - Data in both directions, encrypted and decrypted by the chip.
 - DHCP address, internet without a cable (tested over IPv4).
 - Prefers 5 GHz when the signal is good enough.
@@ -43,7 +53,7 @@ License: GPL-2.0, like the original Realtek driver.
 
 ### Current limitations
 
-- **Speed:** 802.11ax (Wi-Fi 6) and A-MSDU aggregation are still to do.
+- **Speed:** sending A-MSDU aggregates is still to do.
 - **Security:** WPA2-Personal and open networks only. No WEP, WPA3-only (SAE),
   WPA2/3-Enterprise or mandatory PMF. A router in "WPA2/WPA3 mixed" mode works.
 - **Hidden networks:** joined by name ("Join Other Network…"), untested so far.
@@ -116,7 +126,13 @@ The kext depends on `IOUSBHostFamily`, `IONetworkingFamily`, `kpi.iokit`,
 
 ### The app
 
+With the installer from the release (`RTL-WiFi-<version>.pkg`): it puts
+**RTL Wi-Fi** in `/Applications` and `rtlctl` in `/usr/local/bin`. It is not
+signed with an Apple developer ID: the first time, right-click it and choose
+**Open**. Or by hand:
+
 ```sh
+make pkg        # build/RTL-WiFi-<version>.pkg
 cp -R "build/RTL Wi-Fi.app" /Applications/
 open "/Applications/RTL Wi-Fi.app"
 ```
@@ -158,9 +174,11 @@ commands from other accounts.
 
 ```sh
 rtlctl status                                   # state, network, counters
-rtlctl scan                                     # networks seen in the last scan
+rtlctl scan                                     # new search (admin), then the list
 sudo rtlctl connect "Network name"              # prompts for the password
 pbpaste | sudo rtlctl connect "Network name" -  # password from the clipboard
+sudo rtlctl connect "Network name" --open       # network without a password
+sudo rtlctl country FR                          # regulatory country (the app does it)
 sudo rtlctl disconnect
 ```
 

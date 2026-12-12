@@ -96,6 +96,9 @@ struct KextStatus {
     var linkOpen = false
     var linkRate = 0
     var linkWidth = 20
+    var linkRSSI = 0          // live, dBm (0: unknown)
+    var linkTxRate = 0        // live, 100 kb/s (0: no report)
+    var country = ""          // regulatory country set in the kext
     var bsdName: String?
     var macAddress = ""
     var dataTX = 0
@@ -137,6 +140,9 @@ enum Kext {
         st.linkOpen = (d["RTL Link Open"] as? NSNumber)?.boolValue ?? false
         st.linkRate = num("RTL Link Rate") ?? 0
         st.linkWidth = num("RTL Link Width") ?? 20
+        st.linkRSSI = Int(Int32(truncatingIfNeeded: (d["RTL Link RSSI"] as? NSNumber)?.int64Value ?? 0))
+        st.linkTxRate = num("RTL Link TX Rate") ?? 0
+        st.country = d["RTL Country"] as? String ?? ""
         st.bsdName = d["RTL BSD Name"] as? String
         if let mac = d["IOMACAddress"] as? Data {
             st.macAddress = mac.map { String(format: "%02x", $0) }.joined(separator: ":")
@@ -183,6 +189,7 @@ enum Kext {
     }
 
     @discardableResult static func disconnect() -> kern_return_t { send(["RTL Disconnect": true]) }
+    @discardableResult static func setCountry(_ cc: String) -> kern_return_t { send(["RTL Country": cc]) }
     @discardableResult static func scan() -> kern_return_t { send(["RTL Scan": true]) }
 }
 

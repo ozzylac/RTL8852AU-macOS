@@ -29,7 +29,7 @@ final class WiFiModel: ObservableObject {
     private var pendingSawProgress = false
     private var pendingSince = Date.distantPast
 
-    // Connexion automatique
+    // Automatic connection
     private var nextAutoTry = Date.distantPast
     private var autoBackoff: TimeInterval = 15
     private var ejecting = false
@@ -141,7 +141,7 @@ final class WiFiModel: ObservableObject {
         }
     }
 
-    // MARK: Boucle
+    // MARK: Loop
 
     func start() {
         refresh()
@@ -158,6 +158,7 @@ final class WiFiModel: ObservableObject {
             ejectZeroCDIfNeeded()
         }
         followPending()
+        syncCountry()
         autoConnectIfNeeded()
     }
 
@@ -247,6 +248,18 @@ final class WiFiModel: ObservableObject {
            let (pw, remember) = Prompts.password(ssid: ssid, retry: true) {
             startConnect(ssid: ssid, password: pw, remember: remember, typed: true)
         }
+    }
+
+    // MARK: Country (regulatory rules follow the Mac's region)
+
+    private var nextCountryTry = Date.distantPast
+
+    private func syncCountry() {
+        guard status.present, status.ready, Date() >= nextCountryTry,
+              let cc = Locale.current.region?.identifier, cc.count == 2,
+              cc.uppercased() != status.country else { return }
+        nextCountryTry = Date().addingTimeInterval(60)
+        Kext.setCountry(cc.uppercased())
     }
 
     // MARK: Actions

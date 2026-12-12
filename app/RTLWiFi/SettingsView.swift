@@ -74,6 +74,7 @@ func bandText(_ channel: Int) -> String { channel > 14 ? L("5 GHz") : L("2.4 GHz
 
 struct SettingsView: View {
     @EnvironmentObject var model: WiFiModel
+    @ObservedObject private var updater = Updater.shared
     @State private var showDetails = false
 
     var body: some View {
@@ -193,12 +194,22 @@ struct SettingsView: View {
                    isOn: Binding(get: { model.autoConnect }, set: { model.autoConnect = $0 }))
             Toggle(L("Launch when the Mac starts"),
                    isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
+            Toggle(L("Check for updates"),
+                   isOn: Binding(get: { updater.enabled }, set: { updater.enabled = $0 }))
+            if let v = updater.available {
+                HStack {
+                    Text(L("Version %@ is available.", v))
+                    Spacer()
+                    Button(L("Download")) { NSWorkspace.shared.open(Updater.releasesPage) }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 
     private var deviceSection: some View {
         Section {
-            LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g/n/ac)")
+            LabeledContent(L("Adapter"), value: "Realtek RTL8832AU (802.11a/b/g/n/ac/ax)")
             LabeledContent(L("Adapter status"), value: deviceState)
             if let bsd = model.status.bsdName {
                 LabeledContent(L("Interface"), value: bsd)
@@ -290,6 +301,15 @@ struct NetworkRow: View {
 
 // MARK: - Connected network details
 
+func signalQuality(_ rssi: Int) -> String {
+    switch rssi {
+    case (-55)...: return L("Excellent")
+    case (-67)...: return L("Good")
+    case (-75)...: return L("Fair")
+    default: return L("Weak")
+    }
+}
+
 struct DetailsView: View {
     @EnvironmentObject var model: WiFiModel
     @Binding var isPresented: Bool
@@ -312,8 +332,12 @@ struct DetailsView: View {
                 Section {
                     LabeledContent(L("Security"), value: st.linkOpen ? L("None") : L("WPA2 Personal (AES-CCMP)"))
                     LabeledContent(L("Channel"), value: L("%d (%@, %d MHz)", st.linkChannel, bandText(st.linkChannel), st.linkWidth))
-                    if let rssi = net?.rssi, rssi > -100 {
-                        LabeledContent(L("Signal"), value: L("%d dBm", rssi))
+                    if let rssi = st.linkRSSI < 0 ? st.linkRSSI : net?.rssi, rssi > -100 {
+                        LabeledContent(L("Signal"), value: L("%d dBm", rssi) + " · " + signalQuality(rssi))
+                    }
+                    if st.linkTxRate > 0 {
+                        LabeledContent(L("Current rate"),
+                                       value: L("%@ Mb/s", String(format: "%.1f", Double(st.linkTxRate) / 10)))
                     }
                     if !st.linkMode.isEmpty {
                         LabeledContent(L("Wi-Fi standard"), value: st.linkMode)
@@ -322,6 +346,9 @@ struct DetailsView: View {
                         LabeledContent(L("Maximum rate"), value: L("%d Mb/s", st.linkRate))
                     }
                     LabeledContent(L("Access point (BSSID)"), value: st.linkBSSID)
+                    if !st.country.isEmpty {
+                        LabeledContent(L("Country"), value: Locale.current.localizedString(forRegionCode: st.country) ?? st.country)
+                    }
                 }
                 Section("TCP/IP") {
                     LabeledContent(L("IP address"), value: model.ipAddress ?? L("Waiting for DHCP…"))
