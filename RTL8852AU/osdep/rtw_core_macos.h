@@ -117,6 +117,8 @@ struct rtw_macos_core {
 	uint8_t scan_keep_list;         /* scan while connected */
 	uint32_t scan_null_tx;          /* null frames sent for scans */
 	uint32_t scan_null_calls;       /* PHL requests for them */
+	void *scan_ps_timer;            /* power-save announcements */
+	volatile uint8_t scan_ps_next;  /* 1: announce leaving, 2: back */
 
 	uint32_t rx_pkts;
 	uint32_t beacons;

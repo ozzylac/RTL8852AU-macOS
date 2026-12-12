@@ -366,6 +366,9 @@ fail:
 void rtw_macos_core_stop(struct rtw_macos_core *core)
 {
 	if (core->phl != NULL) {
+		/* scan callbacks may re-arm it until the PHL stops: freed below */
+		if (core->scan_ps_timer != NULL)
+			rtw_macos_timer_cancel(core->scan_ps_timer, 1);
 		if (core->wrole != NULL) {
 			rtw_mlme_deinit(core);
 			rtw_phl_wifi_role_free(core->phl, WROLE(core)->id);
@@ -374,6 +377,11 @@ void rtw_macos_core_stop(struct rtw_macos_core *core)
 		if (core->started) {
 			rtw_phl_stop(core->phl);
 			core->started = 0;
+		}
+		if (core->scan_ps_timer != NULL) {
+			rtw_macos_timer_cancel(core->scan_ps_timer, 1);
+			rtw_macos_timer_free(core->scan_ps_timer);
+			core->scan_ps_timer = NULL;
 		}
 		rtw_macos_usb_quiesce();
 		rtw_phl_trx_free(core->phl);
@@ -409,11 +417,49 @@ static void scan_free(struct rtw_phl_scan_param *param)
 	rtw_macos_free(param, sizeof(*param));
 }
 
+/* Scan while connected: tell the AP to buffer our frames before each
+ * departure from its channel (power-save bit set) and to send them again
+ * once back (bit clear). The PHL's own null-data hook is not reached on
+ * this platform, so the timing is driven from the scan callbacks. */
+#define BKOP_DWELL_MS	200
+#define PS_LEAD_MS	30
+
+static void scan_announce(struct rtw_macos_core *core, bool ps)
+{
+	if (rtw_macos_core_send_null(core, ps) == 0)
+		core->scan_null_tx++;
+}
+
+static void scan_ps_timer_fn(void *ctx)
+{
+	struct rtw_macos_core *core = ctx;
+	u8 next = core->scan_ps_next;
+
+	core->scan_ps_next = 0;
+	if (next == 1 && core->scan_state == RTW_MACOS_SCAN_RUNNING)
+		scan_announce(core, true);
+	else if (next == 2)
+		scan_announce(core, false);
+}
+
+static void scan_ps_arm(struct rtw_macos_core *core, u8 next, u32 ms)
+{
+	if (core->scan_ps_timer == NULL)
+		return;
+	core->scan_ps_next = next;
+	rtw_macos_timer_set(core->scan_ps_timer, ms);
+}
+
 static int scan_start_cb(void *priv, struct rtw_phl_scan_param *param)
 {
 	struct rtw_macos_core *core = priv;
 
 	core->scan_state = RTW_MACOS_SCAN_RUNNING;
+	if (core->scan_keep_list) {
+		/* still on the AP's channel: leave time for the frame to go */
+		scan_announce(core, true);
+		rtw_macos_sleep_ms(5);
+	}
 	return 0;
 }
 
@@ -424,6 +470,11 @@ static int scan_ch_ready_cb(void *priv, struct rtw_phl_scan_param *param)
 	if (param->scan_ch != NULL)
 		core->cur_scan_ch = (u8)param->scan_ch->channel;
 	core->scan_ch_done++;
+	if (core->scan_keep_list && param->scan_ch != NULL &&
+	    param->scan_ch->scan_mode == BACKOP_MODE) {
+		scan_announce(core, false);
+		scan_ps_arm(core, 1, BKOP_DWELL_MS - PS_LEAD_MS);
+	}
 	return 0;
 }
 
@@ -470,8 +521,12 @@ static int scan_complete_cb(void *priv, struct rtw_phl_scan_param *param)
 	core->scan_time_ms = param->total_scan_time;
 	core->scan_result = param->result;
 	core->scan_param = NULL;
-	if (core->scan_keep_list && param->result == SCAN_REQ_COMPLETE)
-		scan_prune(core);
+	if (core->scan_keep_list) {
+		/* back on the AP's channel once the PHL restored it */
+		scan_ps_arm(core, 2, PS_LEAD_MS);
+		if (param->result == SCAN_REQ_COMPLETE)
+			scan_prune(core);
+	}
 	core->scan_keep_list = 0;
 	core->scan_count++;
 	core->scan_state = RTW_MACOS_SCAN_DONE;
@@ -535,8 +590,11 @@ u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 		 * keep the list and prune it at the end. */
 		param->back_op_mode = SCAN_BKOP_CNT;
 		param->back_op_ch_cnt = 3;
-		param->back_op_ch_dur_ms = 200;
+		param->back_op_ch_dur_ms = BKOP_DWELL_MS;
 		core->scan_keep_list = 1;
+		if (core->scan_ps_timer == NULL)
+			core->scan_ps_timer = rtw_macos_timer_alloc(scan_ps_timer_fn,
+								    core);
 	} else {
 		param->back_op_mode = SCAN_BKOP_NONE;
 		core->scan_keep_list = 0;

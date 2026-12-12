@@ -46,9 +46,13 @@ License: GPL-2.0, like the original Realtek driver.
 - **Speed:** 802.11ax (Wi-Fi 6) and A-MSDU aggregation are still to do.
 - **Security:** WPA2-Personal and open networks only. No WEP, WPA3-only (SAE),
   WPA2/3-Enterprise or mandatory PMF. A router in "WPA2/WPA3 mixed" mode works.
-- **Hidden networks:** not supported yet.
-- Scanning only works while disconnected (it switches channels).
+- **Hidden networks:** joined by name ("Join Other Network…"), untested so far.
+- Scanning while connected works but slows the link for ~12 s.
+- No roaming between access points yet.
 - One adapter at a time.
+- **Plug the adapter into a USB 3 port:** on a slower port every register
+  access takes longer (a scan took 31 s instead of 6.5 s, and throughput
+  was lower).
 
 ---
 
