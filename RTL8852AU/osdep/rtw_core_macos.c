@@ -456,10 +456,20 @@ static void scan_ps_timer_fn(void *ctx)
 	u8 next = core->scan_ps_next;
 
 	core->scan_ps_next = 0;
-	if (next == 1 && core->scan_state == RTW_MACOS_SCAN_RUNNING)
+	if (next == 1 && core->scan_state == RTW_MACOS_SCAN_RUNNING) {
 		scan_announce(core, true);
-	else if (next == 2)
+	} else if (next >= 2) {
+		/* end of scan: the PHL restores the AP's channel after our
+		 * completion callback; say "back" a few times so that one of
+		 * them goes out on the right channel (harmless otherwise). */
+		static const u32 later[] = { 0, 0, 250, 600, 0 };
+
 		scan_announce(core, false);
+		if (next < 4 && core->scan_ps_timer != NULL) {
+			core->scan_ps_next = next + 1;
+			rtw_macos_timer_set(core->scan_ps_timer, later[next]);
+		}
+	}
 }
 
 static void scan_ps_arm(struct rtw_macos_core *core, u8 next, u32 ms)
@@ -475,7 +485,7 @@ static int scan_start_cb(void *priv, struct rtw_phl_scan_param *param)
 	struct rtw_macos_core *core = priv;
 
 	core->scan_state = RTW_MACOS_SCAN_RUNNING;
-	if (core->scan_keep_list) {
+	if (core->scan_keep_list && !core->scan_ps_off) {
 		/* still on the AP's channel: leave time for the frame to go */
 		scan_announce(core, true);
 		rtw_macos_sleep_ms(5);
@@ -490,7 +500,7 @@ static int scan_ch_ready_cb(void *priv, struct rtw_phl_scan_param *param)
 	if (param->scan_ch != NULL)
 		core->cur_scan_ch = (u8)param->scan_ch->channel;
 	core->scan_ch_done++;
-	if (core->scan_keep_list && param->scan_ch != NULL &&
+	if (core->scan_keep_list && !core->scan_ps_off && param->scan_ch != NULL &&
 	    param->scan_ch->scan_mode == BACKOP_MODE) {
 		scan_announce(core, false);
 		scan_ps_arm(core, 1, BKOP_DWELL_MS - PS_LEAD_MS);
@@ -543,7 +553,8 @@ static int scan_complete_cb(void *priv, struct rtw_phl_scan_param *param)
 	core->scan_param = NULL;
 	if (core->scan_keep_list) {
 		/* back on the AP's channel once the PHL restored it */
-		scan_ps_arm(core, 2, PS_LEAD_MS);
+		if (!core->scan_ps_off)
+			scan_ps_arm(core, 2, 100);
 		if (param->result == SCAN_REQ_COMPLETE)
 			scan_prune(core);
 	}
