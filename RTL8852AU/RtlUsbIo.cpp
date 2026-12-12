@@ -116,8 +116,13 @@ IOReturn RtlUsbIo::vendorRequest(bool read, uint32_t addr, void *data, uint16_t 
         memcpy(buffer, data, len);
 
     uint32_t transferred = 0;
+    uint64_t t0 = mach_absolute_time();
     IOReturn ret = interface->deviceRequest(request, buffer, transferred,
                                             RTW_USB_CONTROL_MSG_TIMEOUT);
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+    ctrlRequests++;
+    ctrlUs += ns / 1000;
     if (ret == kIOReturnSuccess && transferred != len)
         ret = kIOReturnUnderrun;
 

@@ -230,8 +230,33 @@ static int cmd_disconnect(io_service_t s)
 
 static int cmd_scan(io_service_t s)
 {
-	CFTypeRef v = IORegistryEntryCreateCFProperty(s, CFSTR("RTL Networks"), NULL, 0);
+	CFTypeRef v;
 	char line[256];
+
+	/* New scan (admin; also works while connected), then the list. */
+	const void *k[] = { CFSTR("RTL Scan") };
+	const void *val[] = { kCFBooleanTrue };
+	CFDictionaryRef d = CFDictionaryCreate(NULL, k, val, 1,
+					       &kCFTypeDictionaryKeyCallBacks,
+					       &kCFTypeDictionaryValueCallBacks);
+	if (IORegistryEntrySetCFProperties(s, d) == KERN_SUCCESS) {
+		bool started = false;
+
+		printf("Searching...\n");
+		for (int i = 0; i < 300; i++) {
+			long st = get_num(s, "RTL Scan State");
+			if (st == 1 || st == 2)
+				started = true;
+			else if ((st == 3 || st == 4) && (started || i >= 20))
+				break;
+			usleep(100000);
+		}
+	} else {
+		fprintf(stderr, "Could not start a new search (administrator only): last results.\n");
+	}
+	CFRelease(d);
+
+	v = IORegistryEntryCreateCFProperty(s, CFSTR("RTL Networks"), NULL, 0);
 
 	if (v == NULL || CFGetTypeID(v) != CFArrayGetTypeID()) {
 		fprintf(stderr, "No scan results.\n");

@@ -116,6 +116,7 @@ struct rtw_macos_core {
 	uint32_t scan_count;
 	uint8_t scan_keep_list;         /* scan while connected */
 	uint32_t scan_null_tx;          /* null frames sent for scans */
+	uint32_t scan_null_calls;       /* PHL requests for them */
 
 	uint32_t rx_pkts;
 	uint32_t beacons;
@@ -230,6 +231,8 @@ uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core);
 const char *rtw_macos_core_link_mode(struct rtw_macos_core *core);
 // Null data frame to the AP, power-save bit = ps (scan while connected).
 int rtw_macos_core_send_null(struct rtw_macos_core *core, bool ps);
+// PHL role link state (MLME_NO_LINK 0, LINKING 1, LINKED 2), 255 if none.
+uint8_t rtw_macos_core_role_state(struct rtw_macos_core *core);
 
 // Handles EAPOL messages received once connected (new group key).
 // Blocking: from a thread, after key_fn.

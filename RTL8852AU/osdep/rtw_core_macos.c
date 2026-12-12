@@ -438,6 +438,7 @@ static u8 scan_issue_null_data_cb(void *priv, u8 ridx, bool ps)
 {
 	struct rtw_macos_core *core = priv;
 
+	core->scan_null_calls++;
 	if (rtw_macos_core_send_null(core, ps) != 0)
 		return _SUCCESS;	/* not connected: nothing to announce */
 	core->scan_null_tx++;
@@ -571,4 +572,11 @@ u32 rtw_macos_core_copy_bss(struct rtw_macos_core *core,
 	memcpy(out, core->bss, n * sizeof(*out));
 	rtw_macos_mutex_unlock(core->bss_lock);
 	return n;
+}
+
+uint8_t rtw_macos_core_role_state(struct rtw_macos_core *core)
+{
+	struct rtw_wifi_role_t *role = core->wrole;
+
+	return role != NULL ? (uint8_t)role->mstate : 255;
 }

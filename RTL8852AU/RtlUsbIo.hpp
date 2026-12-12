@@ -76,6 +76,9 @@ public:
     void cancelIn();
     void cancelOut();
     uint32_t rxCompleted() const { return rxDoneCount; }
+    // Register access statistics (control transfers).
+    uint32_t ctrlCount() const { return ctrlRequests; }
+    uint64_t ctrlTimeUs() const { return ctrlUs; }
     uint32_t rxErrors() const { return rxErrorCount; }
 
 private:
@@ -114,6 +117,8 @@ private:
     void *rxCtx {nullptr};
     volatile uint32_t rxDoneCount {0};
     volatile uint32_t rxErrorCount {0};
+    volatile uint32_t ctrlRequests {0};
+    volatile uint64_t ctrlUs {0};
 };
 
 #endif /* RtlUsbIo_hpp */

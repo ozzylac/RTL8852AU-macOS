@@ -788,6 +788,8 @@ void RTL8852AU::publishCore()
     setProperty("RTL Scan Current Channel", core.cur_scan_ch, 8);
     setProperty("RTL Scan Time ms", core.scan_time_ms, 32);
     setProperty("RTL Scan Null Frames", core.scan_null_tx, 32);
+    setProperty("RTL Scan Null Calls", core.scan_null_calls, 32);
+    setProperty("RTL Role State", rtw_macos_core_role_state(&core), 8);
     setProperty("RTL RX Packets", core.rx_pkts, 32);
     setProperty("RTL Beacons", core.beacons, 32);
     setProperty("RTL RX URB Done", io.rxCompleted(), 32);
@@ -795,6 +797,8 @@ void RTL8852AU::publishCore()
     setProperty("RTL TX Count", rtw_macos_tx_count, 32);
     setProperty("RTL TX Errors", rtw_macos_tx_errors, 32);
     setProperty("RTL IO Errors", rtw_macos_io_errors, 32);
+    setProperty("RTL IO Requests", io.ctrlCount(), 32);
+    setProperty("RTL IO Time ms", io.ctrlTimeUs() / 1000, 64);
     if (rtw_macos_io_errors != 0) {
         setProperty("RTL IO Last Error", rtw_macos_io_last_error, 32);
         setProperty("RTL IO Last Addr", rtw_macos_io_last_addr, 32);
