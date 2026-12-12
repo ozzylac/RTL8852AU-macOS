@@ -3,7 +3,9 @@
 A macOS kernel extension (kext) for **Realtek RTL8832AU / RTL8852AU** USB Wi-Fi
 adapters, ported from the Linux `rtl8852au` driver, with a menu-bar app.
 
-Target hardware: **TP-Link Archer TX20U Plus** (USB `2357:013f`).
+Target hardware: **TP-Link Archer TX20U Plus** (USB `2357:013f`). The kext also
+matches the other RTL8852AU/RTL8832AU adapters known to the Linux driver
+(ASUS USB-AX56, D-Link DWA-X1850, TP-Link TX20UH, Buffalo, Elecom…), untested.
 Tested on an Intel-based Mac / Hackintosh running macOS 26 (x86_64).
 
 macOS sees the adapter as an **Ethernet card** (`enX`): DHCP, DNS and routing
@@ -29,7 +31,10 @@ License: GPL-2.0, like the original Realtek driver.
 ### What works
 
 - Network scan, with signal strength and security type.
+- 802.11n/ac: 40/80 MHz, 2 spatial streams, A-MPDU aggregation both ways
+  (~90 Mb/s download, ~30 Mb/s upload measured on a Freebox, 80 MHz).
 - WPA2-Personal (AES-CCMP), 4-way handshake, group key rekeying.
+- Open networks (no password), untested so far.
 - Data in both directions, encrypted and decrypted by the chip.
 - DHCP address, internet without a cable (tested over IPv4).
 - Prefers 5 GHz when the signal is good enough.
@@ -38,9 +43,8 @@ License: GPL-2.0, like the original Realtek driver.
 
 ### Current limitations
 
-- **Speed:** 802.11a/g only, 20 MHz, 54 Mb/s theoretical maximum
-  (~20 Mb/s measured). 802.11n/ac/ax is still to do.
-- **Security:** WPA2-Personal only. No open networks, WEP, WPA3-only (SAE),
+- **Speed:** 802.11ax (Wi-Fi 6) and A-MSDU aggregation are still to do.
+- **Security:** WPA2-Personal and open networks only. No WEP, WPA3-only (SAE),
   WPA2/3-Enterprise or mandatory PMF. A router in "WPA2/WPA3 mixed" mode works.
 - **Hidden networks:** not supported yet.
 - Scanning only works while disconnected (it switches channels).
