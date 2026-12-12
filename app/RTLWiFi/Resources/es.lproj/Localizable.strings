@@ -47,7 +47,6 @@
 "Other Networks" = "Otras redes";
 "Search" = "Buscar";
 "Search for networks in range" = "Buscar redes al alcance";
-"Searching is only possible while disconnected." = "Solo se puede buscar estando desconectado.";
 "Hardware" = "Hardware";
 "Adapter" = "Adaptador";
 "Adapter status" = "Estado del adaptador";
@@ -108,3 +107,12 @@
 "%d Mb/s" = "%d Mb/s";
 "Wi-Fi standard" = "Estándar Wi-Fi";
 "None" = "Ninguna";
+"Wait until the connection is finished." = "Espere a que termine la conexión.";
+"Join Other Network" = "Unirse a otra red";
+"Join Other Network…" = "Unirse a otra red…";
+"Enter the name of the network, for example a hidden network." = "Introduzca el nombre de la red, por ejemplo una red oculta.";
+"Network name" = "Nombre de la red";
+"WPA2 Personal" = "WPA2 Personal";
+"Invalid network name" = "Nombre de red no válido";
+"A network name is 1 to 32 bytes long." = "Un nombre de red tiene de 1 a 32 bytes.";
+"Other…" = "Otra…";

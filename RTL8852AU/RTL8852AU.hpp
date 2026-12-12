@@ -49,6 +49,8 @@ public:
     const OSString *newVendorString() const override;
     const OSString *newModelString() const override;
     bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
+    // Sleep: leave the network cleanly; the app reconnects after wake.
+    IOReturn setPowerState(unsigned long state, IOService *device) override;
     // Commands from rtlctl and the app (root or admin): "RTL Connect" {SSID, PMK},
     // "RTL Disconnect", "RTL Scan".
     IOReturn setProperties(OSObject *properties) override;
@@ -94,6 +96,8 @@ private:
     bool reqOpen {false};
     bool reqDisconnect {false};
     volatile bool coreReady {false};
+    volatile bool sleeping {false};
+    bool pmJoined {false};
 
     // Step 6: network interface
     IOWorkLoop *workLoop {nullptr};

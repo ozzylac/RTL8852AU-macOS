@@ -42,6 +42,47 @@ enum Prompts {
         return (pw, remember.state == .on)
     }
 
+    /// Network typed by hand (hidden network): name, password (nil: open
+    /// network) and "Remember"; nil if cancelled.
+    static func otherNetwork() -> (String, String?, Bool)? {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.icon = NSImage(systemSymbolName: "wifi", accessibilityDescription: nil)
+        a.messageText = L("Join Other Network")
+        a.informativeText = L("Enter the name of the network, for example a hidden network.")
+        a.addButton(withTitle: L("Join"))
+        a.addButton(withTitle: L("Cancel"))
+
+        let name = NSTextField(frame: NSRect(x: 0, y: 92, width: 290, height: 24))
+        name.placeholderString = L("Network name")
+        let security = NSPopUpButton(frame: NSRect(x: 0, y: 60, width: 290, height: 26), pullsDown: false)
+        security.addItems(withTitles: [L("WPA2 Personal"), L("None")])
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 290, height: 24))
+        field.placeholderString = L("Password")
+        let remember = NSButton(checkboxWithTitle: L("Remember this network"), target: nil, action: nil)
+        remember.state = .on
+        remember.frame = NSRect(x: 0, y: 0, width: 290, height: 20)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 290, height: 118))
+        [name, security, field, remember].forEach { box.addSubview($0) }
+        a.accessoryView = box
+        a.window.initialFirstResponder = name
+
+        guard a.runModal() == .alertFirstButtonReturn else { return nil }
+        let ssid = name.stringValue
+        let pw = field.stringValue
+        field.stringValue = ""
+        guard (1...32).contains(ssid.utf8.count) else {
+            alert(L("Invalid network name"), L("A network name is 1 to 32 bytes long."))
+            return nil
+        }
+        if security.indexOfSelectedItem == 1 { return (ssid, nil, false) }
+        guard (8...63).contains(pw.utf8.count) else {
+            alert(L("Invalid password"), L("A WPA2 password is 8 to 63 characters long."))
+            return nil
+        }
+        return (ssid, pw, remember.state == .on)
+    }
+
     /// A requested connection failed: true if the user wants to retype.
     static func failure(ssid: String, reason: String) -> Bool {
         NSApp.activate(ignoringOtherApps: true)

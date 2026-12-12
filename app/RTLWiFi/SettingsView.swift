@@ -170,6 +170,10 @@ struct SettingsView: View {
             HStack {
                 Text(L("Other Networks"))
                 Spacer()
+                Button(L("Other…")) { model.joinOther() }
+                    .controlSize(.small)
+                    .disabled(!(model.status.present && model.status.ready))
+                    .help(L("Join Other Network…"))
                 if model.status.scanning {
                     ProgressView().controlSize(.small)
                 } else {
@@ -177,7 +181,7 @@ struct SettingsView: View {
                         .controlSize(.small)
                         .disabled(!model.canScan)
                         .help(model.canScan ? L("Search for networks in range")
-                              : L("Searching is only possible while disconnected."))
+                              : L("Wait until the connection is finished."))
                 }
             }
         }

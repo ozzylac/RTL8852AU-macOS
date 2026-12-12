@@ -86,6 +86,7 @@ static void bss_update(struct rtw_macos_core *core, const u8 *bssid,
 		memcpy(b->vht_cap, ies->vht_cap, sizeof(b->vht_cap));
 		memcpy(b->vht_op, ies->vht_op, sizeof(b->vht_op));
 		b->seen++;
+		b->scan_gen = core->scan_count;
 	}
 	rtw_macos_mutex_unlock(core->bss_lock);
 }
@@ -431,9 +432,34 @@ static int scan_issue_pbreq_cb(void *priv, struct rtw_phl_scan_param *param)
 	return 0;	/* passive scan: no transmission */
 }
 
+/* Scan while connected: the PHL calls this before leaving the operating
+ * channel (ps = true) and once back on it (ps = false). */
 static u8 scan_issue_null_data_cb(void *priv, u8 ridx, bool ps)
 {
-	return 0;
+	struct rtw_macos_core *core = priv;
+
+	if (rtw_macos_core_send_null(core, ps) != 0)
+		return _SUCCESS;	/* not connected: nothing to announce */
+	core->scan_null_tx++;
+	return _SUCCESS;
+}
+
+/* After a scan while connected: drop the networks not heard this time. */
+static void scan_prune(struct rtw_macos_core *core)
+{
+	u32 i, n = 0;
+
+	rtw_macos_mutex_lock(core->bss_lock);
+	for (i = 0; i < core->bss_num; i++) {
+		if (core->bss[i].scan_gen != core->scan_count &&
+		    memcmp(core->bss[i].bssid, core->link_bss.bssid, 6) != 0)
+			continue;
+		if (n != i)
+			core->bss[n] = core->bss[i];
+		n++;
+	}
+	core->bss_num = n;
+	rtw_macos_mutex_unlock(core->bss_lock);
 }
 
 static int scan_complete_cb(void *priv, struct rtw_phl_scan_param *param)
@@ -443,6 +469,9 @@ static int scan_complete_cb(void *priv, struct rtw_phl_scan_param *param)
 	core->scan_time_ms = param->total_scan_time;
 	core->scan_result = param->result;
 	core->scan_param = NULL;
+	if (core->scan_keep_list && param->result == SCAN_REQ_COMPLETE)
+		scan_prune(core);
+	core->scan_keep_list = 0;
 	core->scan_count++;
 	core->scan_state = RTW_MACOS_SCAN_DONE;
 	scan_free(param);
@@ -498,13 +527,23 @@ u32 rtw_macos_core_scan(struct rtw_macos_core *core)
 	param->ops = &scan_ops;
 	param->priv = core;
 	param->wifi_role = WROLE(core);
-	param->back_op_mode = SCAN_BKOP_NONE;
 	param->name = "macos";
 
-	/* New list: a network that went away must not stay listed. */
-	rtw_macos_mutex_lock(core->bss_lock);
-	core->bss_num = 0;
-	rtw_macos_mutex_unlock(core->bss_lock);
+	if (core->link_state == RTW_MACOS_LINK_CONNECTED) {
+		/* Connected: come back to the AP's channel every 3 channels,
+		 * keep the list and prune it at the end. */
+		param->back_op_mode = SCAN_BKOP_CNT;
+		param->back_op_ch_cnt = 3;
+		param->back_op_ch_dur_ms = 200;
+		core->scan_keep_list = 1;
+	} else {
+		param->back_op_mode = SCAN_BKOP_NONE;
+		core->scan_keep_list = 0;
+		/* New list: a network that went away must not stay listed. */
+		rtw_macos_mutex_lock(core->bss_lock);
+		core->bss_num = 0;
+		rtw_macos_mutex_unlock(core->bss_lock);
+	}
 
 	core->scan_ch_done = 0;
 	core->scan_state = RTW_MACOS_SCAN_QUEUED;

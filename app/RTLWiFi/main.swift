@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(disabled(L("No networks")))
             }
             others.forEach { menu.addItem(networkItem($0, connected: false)) }
+            menu.addItem(item(L("Join Other Network…"), #selector(joinOther)))
             if st.link == .connected || st.link.inProgress {
                 menu.addItem(.separator())
                 menu.addItem(item(L("Disconnect"), #selector(disconnect)))
@@ -150,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func disconnect() { model.disconnect() }
+    @objc private func joinOther() { model.joinOther() }
     @objc private func openSettings() { SettingsWindowController.shared.show() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

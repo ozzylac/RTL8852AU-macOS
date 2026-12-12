@@ -47,6 +47,7 @@ struct rtw_macos_bss {
 	int8_t rssi_dbm;
 	uint16_t capability;
 	uint32_t seen;
+	uint32_t scan_gen;          /* scan_count when last heard */
 	uint16_t bcn_interval;
 	uint8_t rates_len;
 	uint8_t rates[12];          /* elements 1 and 50, raw values */
@@ -70,7 +71,7 @@ enum rtw_macos_link_state {
 	RTW_MACOS_LINK_IDLE = 0,
 	RTW_MACOS_LINK_SEARCH,      /* looking for the network (scan if needed) */
 	RTW_MACOS_LINK_PREPARE,     /* AP station, channel */
-	RTW_MACOS_LINK_AUTH,        /* authentification ouverte */
+	RTW_MACOS_LINK_AUTH,        /* open authentication */
 	RTW_MACOS_LINK_ASSOC,       /* association */
 	RTW_MACOS_LINK_HANDSHAKE,   /* WPA2 4-way handshake */
 	RTW_MACOS_LINK_CONNECTED,
@@ -113,6 +114,8 @@ struct rtw_macos_core {
 	uint32_t scan_time_ms;
 	uint32_t scan_result;
 	uint32_t scan_count;
+	uint8_t scan_keep_list;         /* scan while connected */
+	uint32_t scan_null_tx;          /* null frames sent for scans */
 
 	uint32_t rx_pkts;
 	uint32_t beacons;
@@ -225,6 +228,8 @@ int rtw_macos_core_tx_eth(struct rtw_macos_core *core, const uint8_t *eth,
 uint32_t rtw_macos_core_link_rate(struct rtw_macos_core *core);
 // "802.11ac", "802.11n" or "802.11a/g".
 const char *rtw_macos_core_link_mode(struct rtw_macos_core *core);
+// Null data frame to the AP, power-save bit = ps (scan while connected).
+int rtw_macos_core_send_null(struct rtw_macos_core *core, bool ps);
 
 // Handles EAPOL messages received once connected (new group key).
 // Blocking: from a thread, after key_fn.

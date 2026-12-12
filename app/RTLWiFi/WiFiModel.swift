@@ -265,6 +265,14 @@ final class WiFiModel: ObservableObject {
     }
 
     /// password nil: open network.
+    /// Network typed by hand (hidden network).
+    func joinOther() {
+        guard let (ssid, pw, remember) = Prompts.otherNetwork() else { return }
+        if !wifiEnabled { wifiEnabled = true }
+        userDisconnected = false
+        startConnect(ssid: ssid, password: pw, remember: remember, typed: pw != nil)
+    }
+
     private func startConnect(ssid: String, password: String?, remember: Bool, typed: Bool) {
         let kr: kern_return_t
         if let password = password {
@@ -309,8 +317,7 @@ final class WiFiModel: ObservableObject {
     }
 
     var canScan: Bool {
-        status.present && status.ready && !status.scanning
-            && status.link != .connected && !status.link.inProgress
+        status.present && status.ready && !status.scanning && !status.link.inProgress
     }
 
     func forget(_ ssid: String) {

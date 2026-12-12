@@ -47,7 +47,6 @@
 "Other Networks" = "Andere netwerken";
 "Search" = "Zoek";
 "Search for networks in range" = "Zoek naar netwerken binnen bereik";
-"Searching is only possible while disconnected." = "Zoeken kan alleen zonder verbinding.";
 "Hardware" = "Hardware";
 "Adapter" = "Adapter";
 "Adapter status" = "Adapterstatus";
@@ -108,3 +107,12 @@
 "%d Mb/s" = "%d Mbit/s";
 "Wi-Fi standard" = "Wifi-standaard";
 "None" = "Geen";
+"Wait until the connection is finished." = "Wacht tot de verbinding klaar is.";
+"Join Other Network" = "Verbinden met ander netwerk";
+"Join Other Network…" = "Verbinden met ander netwerk…";
+"Enter the name of the network, for example a hidden network." = "Voer de naam van het netwerk in, bijvoorbeeld een verborgen netwerk.";
+"Network name" = "Netwerknaam";
+"WPA2 Personal" = "WPA2 Persoonlijk";
+"Invalid network name" = "Ongeldige netwerknaam";
+"A network name is 1 to 32 bytes long." = "Een netwerknaam is 1 tot 32 bytes lang.";
+"Other…" = "Ander…";

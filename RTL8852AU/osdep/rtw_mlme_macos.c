@@ -549,6 +549,23 @@ static int link_tx(struct rtw_macos_core *core, u8 *frame, u32 len,
 	return 0;
 }
 
+/* Null data frame: tells the AP we leave the channel (ps = 1, it buffers
+ * our frames) or that we are back (ps = 0). */
+int rtw_macos_core_send_null(struct rtw_macos_core *core, bool ps)
+{
+	u8 f[24];
+
+	if (core->link_state != RTW_MACOS_LINK_CONNECTED)
+		return -1;
+	memset(f, 0, sizeof(f));
+	f[0] = 0x48;				/* data, null */
+	f[1] = 0x01 | (ps ? 0x10 : 0);		/* to DS, power management */
+	memcpy(f + 4, core->link_bss.bssid, 6);
+	memcpy(f + 10, core->mac_addr, 6);
+	memcpy(f + 16, core->link_bss.bssid, 6);
+	return link_tx(core, f, sizeof(f), TX_PLAIN);
+}
+
 static u32 mgmt_header(struct rtw_macos_core *core, u8 *f, u8 fc0)
 {
 	memset(f, 0, 24);
@@ -901,6 +918,59 @@ static bool check_rsn(const u8 *ie, u32 ie_len)
 	if (p + 2 <= end && (get_le16(p) & 0x0040))	/* MFPR */
 		return false;
 	return ccmp && psk;
+}
+
+/* Hidden network: beacons carry an empty (or zeroed) SSID. Pick the
+ * strongest one with the right security that was not tried yet, and give
+ * it the SSID the user typed: the AP accepts the association only if the
+ * name matches. */
+#define HIDDEN_TRIES 4
+
+static bool bss_is_hidden(const struct rtw_macos_bss *b)
+{
+	u8 i;
+
+	for (i = 0; i < b->ssid_len; i++)
+		if (b->ssid[i] != 0)
+			return false;
+	return true;
+}
+
+static bool find_hidden(struct rtw_macos_core *core, const char *ssid,
+			u8 ssid_len, bool open, u8 tried[][6], u32 ntried)
+{
+	int best = -1000;
+	bool found = false;
+	u32 i, j;
+
+	rtw_macos_mutex_lock(core->bss_lock);
+	for (i = 0; i < core->bss_num; i++) {
+		struct rtw_macos_bss *b = &core->bss[i];
+		int rssi = b->rssi_dbm != 0 ? b->rssi_dbm : -100;
+
+		if (!bss_is_hidden(b) || b->rates_len == 0 || b->channel == 0)
+			continue;
+		if (open ? rtw_macos_bss_security(b) != RTW_MACOS_SEC_OPEN
+			 : rtw_macos_bss_security(b) != RTW_MACOS_SEC_WPA2_PSK)
+			continue;
+		for (j = 0; j < ntried; j++)
+			if (memcmp(tried[j], b->bssid, 6) == 0)
+				break;
+		if (j < ntried)
+			continue;
+		if (rssi > best) {
+			best = rssi;
+			core->link_bss = *b;
+			found = true;
+		}
+	}
+	rtw_macos_mutex_unlock(core->bss_lock);
+	if (found) {
+		memset(core->link_bss.ssid, 0, sizeof(core->link_bss.ssid));
+		memcpy(core->link_bss.ssid, ssid, ssid_len);
+		core->link_bss.ssid_len = ssid_len;
+	}
+	return found;
 }
 
 int rtw_macos_bss_security(const struct rtw_macos_bss *b)
@@ -1432,7 +1502,10 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	enum rtw_phl_status st;
 	u32 err;
 	int i;
-	bool open;
+	bool open, hidden = false;
+	u8 tried[HIDDEN_TRIES][6];
+	u8 pmk_keep[32];
+	u32 ntried = 0;
 
 	if (core->phl == NULL || core->wrole == NULL ||
 	    core->step != RTW_MACOS_CORE_READY || ssid_len == 0 || ssid_len > 32)
@@ -1486,11 +1559,17 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 			rtw_macos_sleep_ms(100);
 		}
 		if (!find_bss(core, ssid, ssid_len, open)) {
-			core->link_error = core->link_abort ? RTW_MACOS_LERR_ABORTED
-							    : RTW_MACOS_LERR_NOT_FOUND;
-			link_set_state(core, RTW_MACOS_LINK_FAILED);
-			memset(core->pmk, 0, sizeof(core->pmk));
-			return RTW_PHL_STATUS_FAILURE;
+			if (!core->link_abort &&
+			    find_hidden(core, ssid, ssid_len, open, tried, 0)) {
+				hidden = true;
+			} else {
+				core->link_error = core->link_abort
+					? RTW_MACOS_LERR_ABORTED
+					: RTW_MACOS_LERR_NOT_FOUND;
+				link_set_state(core, RTW_MACOS_LINK_FAILED);
+				memset(core->pmk, 0, sizeof(core->pmk));
+				return RTW_PHL_STATUS_FAILURE;
+			}
 		}
 	}
 	if (open) {
@@ -1504,25 +1583,45 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 		build_rsn_ie(core);
 	}
 
-	/* 2. AP station and channel */
-	link_set_state(core, RTW_MACOS_LINK_PREPARE);
-	st = link_prepare(core);
-	if (st != RTW_PHL_STATUS_SUCCESS) {
-		core->link_status = (u16)st;
-		return link_fail(core, RTW_MACOS_LERR_PHL);
+	for (;;) {
+		/* 2. AP station and channel */
+		link_set_state(core, RTW_MACOS_LINK_PREPARE);
+		st = link_prepare(core);
+		if (st != RTW_PHL_STATUS_SUCCESS) {
+			core->link_status = (u16)st;
+			return link_fail(core, RTW_MACOS_LERR_PHL);
+		}
+
+		/* 3. Open authentication */
+		link_set_state(core, RTW_MACOS_LINK_AUTH);
+		err = do_auth(core);
+
+		/* 4. Association */
+		if (err == RTW_MACOS_LERR_NONE) {
+			link_set_state(core, RTW_MACOS_LINK_ASSOC);
+			err = do_assoc(core);
+		}
+		if (err == RTW_MACOS_LERR_NONE)
+			break;
+
+		/* Hidden network: wrong AP (other name)? Try the next one. */
+		if (!hidden || core->link_abort || ntried + 1 >= HIDDEN_TRIES)
+			return link_fail(core, err);
+		rtw_macos_log("connect: hidden %02x:%02x:%02x:%02x:%02x:%02x "
+			      "refused (error %u), next",
+			      core->link_bss.bssid[0], core->link_bss.bssid[1],
+			      core->link_bss.bssid[2], core->link_bss.bssid[3],
+			      core->link_bss.bssid[4], core->link_bss.bssid[5], err);
+		memcpy(tried[ntried++], core->link_bss.bssid, 6);
+		/* teardown wipes the PMK: keep it for the next AP */
+		memcpy(pmk_keep, core->pmk, sizeof(pmk_keep));
+		link_teardown(core, true);
+		memcpy(core->pmk, pmk_keep, sizeof(pmk_keep));
+		memset(pmk_keep, 0, sizeof(pmk_keep));
+		core->link_status = 0;
+		if (!find_hidden(core, ssid, ssid_len, open, tried, ntried))
+			return link_fail(core, err);
 	}
-
-	/* 3. Authentification ouverte */
-	link_set_state(core, RTW_MACOS_LINK_AUTH);
-	err = do_auth(core);
-	if (err != RTW_MACOS_LERR_NONE)
-		return link_fail(core, err);
-
-	/* 4. Association */
-	link_set_state(core, RTW_MACOS_LINK_ASSOC);
-	err = do_assoc(core);
-	if (err != RTW_MACOS_LERR_NONE)
-		return link_fail(core, err);
 	g_link_flags |= LF_ASSOCIATED;
 
 	st = link_connected(core);
@@ -1692,9 +1791,26 @@ void rtw_macos_core_abort_connect(struct rtw_macos_core *core)
 		rtw_macos_event_set(core->link_evt);
 }
 
+/* A scan while connected keeps coming back to the AP's channel: let it end
+ * before removing the channel context (at most ~7 s). */
+static void wait_scan_end(struct rtw_macos_core *core)
+{
+	int i;
+
+	for (i = 0; i < 120; i++) {
+		if (core->scan_state != RTW_MACOS_SCAN_RUNNING &&
+		    core->scan_state != RTW_MACOS_SCAN_QUEUED)
+			return;
+		rtw_macos_sleep_ms(100);
+	}
+}
+
 void rtw_macos_core_disconnect(struct rtw_macos_core *core)
 {
 	bool lost = core->link_error == RTW_MACOS_LERR_DEAUTH;
+
+	if (core->scan_keep_list)
+		wait_scan_end(core);
 
 	if (g_link_flags != 0)
 		link_teardown(core, !lost);
@@ -1711,6 +1827,8 @@ void rtw_macos_core_poll(struct rtw_macos_core *core)
 
 void rtw_mlme_deinit(struct rtw_macos_core *core)
 {
+	if (core->scan_keep_list)
+		wait_scan_end(core);
 	if (g_link_flags != 0)
 		link_teardown(core, true);
 	if (core->link_evt != NULL) {

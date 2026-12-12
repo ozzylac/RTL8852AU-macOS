@@ -69,7 +69,7 @@ bool RTL8852AU::start(IOService *provider)
     }
 
     if (!interface->open(this)) {
-        LOG("impossible d'ouvrir l'interface");
+        LOG("could not open the interface");
         interface = nullptr;
         return false;
     }
@@ -100,8 +100,51 @@ bool RTL8852AU::start(IOService *provider)
         }
     }
 
+    // Power management: two states, off (sleep) and on.
+    static IOPMPowerState powerStates[2] = {
+        { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { kIOPMPowerStateVersion1, kIOPMPowerOn | kIOPMDeviceUsable,
+          kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 },
+    };
+    PMinit();
+    provider->joinPMtree(this);
+    pmJoined = registerPowerDriver(this, powerStates, 2) == kIOReturnSuccess;
+    if (!pmJoined)
+        LOG("power management: registration failed");
+
     registerService();
     return true;
+}
+
+IOReturn RTL8852AU::setPowerState(unsigned long state, IOService *)
+{
+    if (state == 0) {
+        sleeping = true;
+        LOG("sleep");
+        if (stopping || !coreReady || reqLock == nullptr || connectCall == nullptr)
+            return kIOPMAckImplied;
+        // Same path as "RTL Disconnect": deauthentication, then teardown.
+        IOLockLock(reqLock);
+        reqDisconnect = true;
+        reqSsidLen = 0;
+        bzero(reqPmk, sizeof(reqPmk));
+        IOLockUnlock(reqLock);
+        rtw_macos_core_abort_connect(&core);
+        thread_call_enter(connectCall);
+        for (int i = 0; i < 100; i++) {
+            uint32_t ls = core.link_state;
+            if (ls != RTW_MACOS_LINK_CONNECTED &&
+                !(ls >= RTW_MACOS_LINK_SEARCH && ls < RTW_MACOS_LINK_CONNECTED))
+                break;
+            IOSleep(100);
+        }
+        LOG("sleep: link state %u", core.link_state);
+    } else if (sleeping) {
+        sleeping = false;
+        LOG("wake");
+        scheduleStatus();
+    }
+    return kIOPMAckImplied;
 }
 
 void RTL8852AU::powerOnThread(thread_call_param_t self, thread_call_param_t)
@@ -117,6 +160,10 @@ void RTL8852AU::stop(IOService *provider)
 
     // didTerminate already cut USB requests: the thread ends quickly.
     stopping = true;
+    if (pmJoined) {
+        PMstop();
+        pmJoined = false;
+    }
     if (powerCall != nullptr) {
         // true: the call had not started, its retain() was not released.
         if (thread_call_cancel_wait(powerCall))
@@ -356,11 +403,12 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
         return kIOReturnNotReady;
 
     if (dict->getObject("RTL Scan") != nullptr) {
-        // A scan switches channels: not possible while connected.
-        if (!coreReady)
+        // While connected the scan comes back to the AP's channel between
+        // channels; while connecting, the connection runs its own scan.
+        if (!coreReady || sleeping)
             return kIOReturnNotReady;
         uint32_t ls = core.link_state;
-        if (ls >= RTW_MACOS_LINK_SEARCH && ls <= RTW_MACOS_LINK_CONNECTED)
+        if (ls >= RTW_MACOS_LINK_SEARCH && ls < RTW_MACOS_LINK_CONNECTED)
             return kIOReturnBusy;
         if (core.scan_state == RTW_MACOS_SCAN_RUNNING ||
             core.scan_state == RTW_MACOS_SCAN_QUEUED)
@@ -380,6 +428,8 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     OSDictionary *req = OSDynamicCast(OSDictionary, dict->getObject("RTL Connect"));
     if (req == nullptr)
         return kIOReturnUnsupported;
+    if (sleeping)
+        return kIOReturnNotReady;
 
     OSString *ssid = OSDynamicCast(OSString, req->getObject("SSID"));
     OSData *pmk = OSDynamicCast(OSData, req->getObject("PMK"));
@@ -737,6 +787,7 @@ void RTL8852AU::publishCore()
     setProperty("RTL Scan Channels Done", core.scan_ch_done, 32);
     setProperty("RTL Scan Current Channel", core.cur_scan_ch, 8);
     setProperty("RTL Scan Time ms", core.scan_time_ms, 32);
+    setProperty("RTL Scan Null Frames", core.scan_null_tx, 32);
     setProperty("RTL RX Packets", core.rx_pkts, 32);
     setProperty("RTL Beacons", core.beacons, 32);
     setProperty("RTL RX URB Done", io.rxCompleted(), 32);
