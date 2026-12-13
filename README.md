@@ -31,15 +31,21 @@ License: GPL-2.0, like the original Realtek driver.
 ### What works
 
 - Network scan, with signal strength and security type.
-- 802.11n/ac: 40/80 MHz, 2 spatial streams, A-MPDU aggregation both ways
-  (~90 Mb/s download, ~30 Mb/s upload measured on a Freebox, 80 MHz).
-- 802.11ax (Wi-Fi 6) with access points that offer it, falling back to
-  802.11ac if the access point refuses (untested so far).
+- 802.11n/ac/ax (Wi-Fi 6): 40/80 MHz, 2 spatial streams, A-MPDU aggregation
+  both ways; falls back to 802.11ac if the access point refuses 802.11ax.
+  Measured on a Freebox (802.11ax, 80 MHz): ~150 Mb/s download, 50-80 Mb/s
+  upload (the wired line gives ~210 Mb/s). 2.4 GHz also tested (~150 Mb/s).
 - USB aggregation: several frames per USB transfer, both ways.
 - WPA2-Personal (AES-CCMP), 4-way handshake, group key rekeying.
 - Open networks (no password), untested so far.
-- Scan while connected, sleep (leaves the network cleanly, reconnects
-  after wake), hidden networks: untested so far.
+- Scan while connected (the access point is told to hold our frames while
+  the adapter visits other channels).
+- Roaming: switches to a clearly stronger access point of the same network
+  (5 GHz preferred). The app does it with the password from the Keychain,
+  so only remembered networks roam.
+- Survives unplugging and plugging the adapter back (reconnects by itself).
+- Sleep (leaves the network cleanly, reconnects after wake) and hidden
+  networks: untested so far.
 - Regulatory rules follow the Mac's region (channels, DFS channels are
   listen-only).
 - Live signal strength and current rate in the app and `rtlctl status`.
@@ -57,8 +63,8 @@ License: GPL-2.0, like the original Realtek driver.
 - **Security:** WPA2-Personal and open networks only. No WEP, WPA3-only (SAE),
   WPA2/3-Enterprise or mandatory PMF. A router in "WPA2/WPA3 mixed" mode works.
 - **Hidden networks:** joined by name ("Join Other Network…"), untested so far.
-- Scanning while connected works but slows the link for ~12 s.
-- No roaming between access points yet.
+- A scan while connected takes ~12 s; latency rises during it.
+- Roaming is a full reconnection (~2-3 s), no fast transition (802.11r).
 - One adapter at a time.
 - **Plug the adapter into a USB 3 port:** on a slower port every register
   access takes longer (a scan took 31 s instead of 6.5 s, and throughput
