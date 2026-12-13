@@ -94,6 +94,8 @@ private:
     uint8_t reqSsidLen {0};
     uint8_t reqPmk[32] {};
     bool reqOpen {false};
+    uint8_t reqBssid[6] {};
+    bool reqBssidSet {false};
     bool reqDisconnect {false};
     volatile bool coreReady {false};
     volatile bool sleeping {false};

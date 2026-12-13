@@ -99,6 +99,8 @@ struct KextStatus {
     var linkRSSI = 0          // live, dBm (0: unknown)
     var linkTxRate = 0        // live, 100 kb/s (0: no report)
     var country = ""          // regulatory country set in the kext
+    var roamBSSID = ""        // stronger AP of the same network
+    var roamSeq = 0           // new candidate: +1
     var bsdName: String?
     var macAddress = ""
     var dataTX = 0
@@ -143,6 +145,8 @@ enum Kext {
         st.linkRSSI = Int(Int32(truncatingIfNeeded: (d["RTL Link RSSI"] as? NSNumber)?.int64Value ?? 0))
         st.linkTxRate = num("RTL Link TX Rate") ?? 0
         st.country = d["RTL Country"] as? String ?? ""
+        st.roamBSSID = d["RTL Roam Candidate"] as? String ?? ""
+        st.roamSeq = num("RTL Roam Seq") ?? 0
         st.bsdName = d["RTL BSD Name"] as? String
         if let mac = d["IOMACAddress"] as? Data {
             st.macAddress = mac.map { String(format: "%02x", $0) }.joined(separator: ":")
@@ -181,6 +185,15 @@ enum Kext {
 
     static func connect(ssid: String, pmk: Data) -> kern_return_t {
         send(["RTL Connect": ["SSID": ssid, "PMK": pmk]])
+    }
+
+    /// Roaming: same network, given access point ("aa:bb:cc:dd:ee:ff").
+    static func connect(ssid: String, pmk: Data?, bssid: String) -> kern_return_t {
+        let bytes = bssid.split(separator: ":").compactMap { UInt8($0, radix: 16) }
+        guard bytes.count == 6 else { return kIOReturnBadArgument }
+        var req: [String: Any] = ["SSID": ssid, "BSSID": Data(bytes)]
+        if let pmk = pmk { req["PMK"] = pmk }
+        return send(["RTL Connect": req])
     }
 
     /// Open network: no PMK.

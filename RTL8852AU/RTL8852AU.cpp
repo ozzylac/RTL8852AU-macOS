@@ -467,6 +467,11 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
     memcpy(reqSsid, ssid->getCStringNoCopy(), reqSsidLen);
     reqSsid[reqSsidLen] = '\0';
     reqOpen = pmk == nullptr;
+    // Optional "BSSID" (6 bytes): roaming to a given access point.
+    OSData *bssid = OSDynamicCast(OSData, req->getObject("BSSID"));
+    reqBssidSet = bssid != nullptr && bssid->getLength() == 6;
+    if (reqBssidSet)
+        memcpy(reqBssid, bssid->getBytesNoCopy(), 6);
     if (pmk != nullptr)
         memcpy(reqPmk, pmk->getBytesNoCopy(), 32);
     else
@@ -499,6 +504,9 @@ void RTL8852AU::connectWork()
     memcpy(ssid, reqSsid, sizeof(ssid));
     memcpy(pmk, reqPmk, sizeof(pmk));
     open = reqOpen;
+    core.want_bssid_set = reqBssidSet ? 1 : 0;
+    memcpy(core.want_bssid, reqBssid, 6);
+    reqBssidSet = false;
     bzero(reqPmk, sizeof(reqPmk));
     reqSsidLen = 0;
     reqDisconnect = false;
@@ -539,6 +547,7 @@ void RTL8852AU::statusWork()
     if (stopping)
         return;
     rtw_macos_core_poll(&core);
+    rtw_macos_core_roam_check(&core);
     updateLinkStatus();
     publishLink();
     publishCore();
@@ -576,6 +585,17 @@ void RTL8852AU::publishLink()
     setProperty("RTL Link Mode", rtw_macos_core_link_mode(&core));
     setProperty("RTL Link Open", static_cast<bool>(core.link_open));
     setProperty("RTL Link Rate", rtw_macos_core_link_rate(&core), 32);
+    {
+        char rb[18];
+        snprintf(rb, sizeof(rb), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 core.roam_bssid[0], core.roam_bssid[1], core.roam_bssid[2],
+                 core.roam_bssid[3], core.roam_bssid[4], core.roam_bssid[5]);
+        setProperty("RTL Roam Candidate", rb);
+        setProperty("RTL Roam Candidate RSSI", static_cast<unsigned long long>(
+                    static_cast<int64_t>(core.roam_rssi)), 32);
+        setProperty("RTL Roam Seq", core.roam_seq, 32);
+        setProperty("RTL Roam Scans", core.roam_scans, 32);
+    }
     {
         int32_t rssi;
         uint32_t txRate, retry;

@@ -112,6 +112,15 @@ static void print_status(io_service_t s)
 		if (rssi < 0 || txr > 0)
 			printf("Live        : %ld dBm, %ld.%ld Mb/s now, %ld %% retries\n",
 			       rssi, txr / 10, txr % 10, get_num(s, "RTL Link Retry"));
+		{
+			char rb[24] = "";
+			get_str(s, "RTL Roam Candidate", rb, sizeof(rb));
+			printf("Roaming     : %ld check(s)", get_num(s, "RTL Roam Scans"));
+			if (get_num(s, "RTL Roam Seq") > 0)
+				printf(", stronger AP %s at %ld dBm", rb,
+				       (long)(int)get_num(s, "RTL Roam Candidate RSSI"));
+			printf("\n");
+		}
 		printf("Aggregation : TX %s, RX sessions 0x%lx, %ld A-MSDU received\n",
 		       get_num(s, "RTL TX Aggregation") ? "on" : "off",
 		       get_num(s, "RTL RX BA Sessions"), get_num(s, "RTL RX AMSDU"));

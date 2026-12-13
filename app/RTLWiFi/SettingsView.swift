@@ -192,6 +192,8 @@ struct SettingsView: View {
         Section {
             Toggle(L("Reconnect automatically"),
                    isOn: Binding(get: { model.autoConnect }, set: { model.autoConnect = $0 }))
+            Toggle(L("Switch to a stronger access point"),
+                   isOn: Binding(get: { model.roaming }, set: { model.roaming = $0 }))
             Toggle(L("Launch when the Mac starts"),
                    isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
             Toggle(L("Check for updates"),

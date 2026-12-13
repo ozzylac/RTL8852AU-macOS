@@ -54,6 +54,15 @@ final class WiFiModel: ObservableObject {
         }
     }
 
+    /// Switch to a clearly stronger access point of the same network.
+    var roaming: Bool {
+        get { defaults.object(forKey: "roaming") as? Bool ?? true }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: "roaming")
+        }
+    }
+
     var autoConnect: Bool {
         get { defaults.object(forKey: "autoConnect") as? Bool ?? true }
         set {
@@ -159,6 +168,7 @@ final class WiFiModel: ObservableObject {
         }
         followPending()
         syncCountry()
+        roamIfNeeded()
         autoConnectIfNeeded()
     }
 
@@ -247,6 +257,36 @@ final class WiFiModel: ObservableObject {
         if Prompts.failure(ssid: ssid, reason: reason),
            let (pw, remember) = Prompts.password(ssid: ssid, retry: true) {
             startConnect(ssid: ssid, password: pw, remember: remember, typed: true)
+        }
+    }
+
+    // MARK: Roaming (the kext finds the AP, the app has the password)
+
+    private var roamSeqSeen: Int?
+    private var lastRoam = Date.distantPast
+
+    private func roamIfNeeded() {
+        let st = status
+        defer { roamSeqSeen = st.roamSeq }
+        guard let seen = roamSeqSeen, st.roamSeq != seen, roaming, wifiEnabled,
+              st.link == .connected, pendingSSID == nil,
+              st.roamBSSID != st.linkBSSID, st.roamBSSID != "00:00:00:00:00:00",
+              !st.linkSSID.isEmpty, Date().timeIntervalSince(lastRoam) > 60 else { return }
+        let ssid = st.linkSSID
+        var pmk: Data?
+        if !st.linkOpen {
+            guard let pw = Keychain.password(ssid), let k = derivePMK(password: pw, ssid: ssid)
+            else { return }    // password not remembered: stay
+            pmk = k
+        }
+        lastRoam = Date()
+        if Kext.connect(ssid: ssid, pmk: pmk, bssid: st.roamBSSID) == KERN_SUCCESS {
+            pendingSSID = ssid
+            pendingPassword = nil
+            pendingRemember = false
+            pendingSawProgress = false
+            pendingSince = Date()
+            silentPending = true    // a failure is handled by auto-reconnect
         }
     }
 

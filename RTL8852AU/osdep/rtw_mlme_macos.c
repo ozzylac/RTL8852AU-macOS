@@ -964,6 +964,9 @@ static bool find_bss(struct rtw_macos_core *core, const char *ssid, u8 ssid_len,
 		if (open ? rtw_macos_bss_security(b) != RTW_MACOS_SEC_OPEN
 			 : b->rsn_len == 0)
 			continue;
+		if (core->want_bssid_set &&
+		    memcmp(b->bssid, core->want_bssid, 6) != 0)
+			continue;
 		/* 5 GHz is faster and less crowded: prefer it as long as its
 		 * signal stays decent. */
 		if (b->channel > 14 && rssi > -72)
@@ -1659,6 +1662,7 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	rtw_macos_mutex_unlock(core->bss_lock);
 	memset(&core->link_bss, 0, sizeof(core->link_bss));
 	core->he_off = 0;
+	core->roam_scan_count = 0;
 	open = pmk == NULL;
 	core->link_open = open ? 1 : 0;
 	if (open)
@@ -1676,6 +1680,9 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 			break;
 		rtw_macos_sleep_ms(100);
 	}
+	/* Roaming to a given AP: if it is no longer listed, any AP will do. */
+	if (core->want_bssid_set && !find_bss(core, ssid, ssid_len, open))
+		core->want_bssid_set = 0;
 	if (!find_bss(core, ssid, ssid_len, open)) {
 		rtw_macos_core_scan(core);
 		for (i = 0; i < 900 && !core->link_abort; i++) {
@@ -1780,6 +1787,10 @@ u32 rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
 	}
 
 	memset(core->pmk, 0, sizeof(core->pmk));
+	core->want_bssid_set = 0;
+	core->link_up_us = rtw_macos_time_us();
+	core->roam_last_us = 0;
+	memset(core->roam_bssid, 0, 6);
 	link_set_state(core, RTW_MACOS_LINK_CONNECTED);
 	/* Ask the AP for block ack on TID 0 so our data goes out in A-MPDUs. */
 	if (core->link_ht)
@@ -1975,5 +1986,90 @@ void rtw_mlme_deinit(struct rtw_macos_core *core)
 	if (core->link_evt != NULL) {
 		rtw_macos_event_free(core->link_evt);
 		core->link_evt = NULL;
+	}
+}
+
+/* --- Roaming -------------------------------------------------------------------- */
+
+#define ROAM_FIRST_S	30	/* first check after connecting (bad first pick) */
+#define ROAM_WEAK_DBM	(-65)	/* below: check every ROAM_PERIOD_S */
+#define ROAM_PERIOD_S	60
+#define ROAM_MARGIN_DB	10	/* the other AP must be this much stronger */
+#define ROAM_MIN_DBM	(-75)
+
+void rtw_macos_core_roam_check(struct rtw_macos_core *core)
+{
+	struct rtw_macos_bss *b;
+	u64 now = rtw_macos_time_us();
+	int cur = 0, best = -1000;
+	int32_t live;
+	u32 rate, retry, i;
+	u8 bssid[6];
+	bool due;
+
+	if (core->link_state != RTW_MACOS_LINK_CONNECTED || core->bss_lock == NULL)
+		return;
+
+	/* Our scan finished: look for a stronger AP of the same network. */
+	if (core->roam_scan_count != 0 &&
+	    core->scan_state == RTW_MACOS_SCAN_FAILED)
+		core->roam_scan_count = 0;
+	if (core->roam_scan_count != 0 &&
+	    core->scan_count >= core->roam_scan_count &&
+	    core->scan_state == RTW_MACOS_SCAN_DONE) {
+		core->roam_scan_count = 0;
+		rtw_macos_mutex_lock(core->bss_lock);
+		for (i = 0; i < core->bss_num; i++) {
+			b = &core->bss[i];
+			if (memcmp(b->bssid, core->link_bss.bssid, 6) == 0)
+				cur = b->rssi_dbm;
+		}
+		for (i = 0; i < core->bss_num; i++) {
+			b = &core->bss[i];
+			if (memcmp(b->bssid, core->link_bss.bssid, 6) == 0 ||
+			    b->ssid_len != core->link_bss.ssid_len ||
+			    memcmp(b->ssid, core->link_bss.ssid, b->ssid_len) != 0 ||
+			    b->rssi_dbm == 0 || b->channel == 0)
+				continue;
+			if (core->link_open ? rtw_macos_bss_security(b) != RTW_MACOS_SEC_OPEN
+					    : rtw_macos_bss_security(b) != RTW_MACOS_SEC_WPA2_PSK)
+				continue;
+			if (b->rssi_dbm > best) {
+				best = b->rssi_dbm;
+				memcpy(bssid, b->bssid, 6);
+			}
+		}
+		rtw_macos_mutex_unlock(core->bss_lock);
+		if (cur == 0) {
+			rtw_macos_core_link_live(core, &live, &rate, &retry);
+			cur = live;
+		}
+		if (best > ROAM_MIN_DBM && cur != 0 && best >= cur + ROAM_MARGIN_DB) {
+			memcpy(core->roam_bssid, bssid, 6);
+			core->roam_rssi = (int8_t)best;
+			core->roam_seq++;
+			rtw_macos_log("roam: %02x:%02x:%02x:%02x:%02x:%02x at %d dBm "
+				      "(current %d dBm)", bssid[0], bssid[1], bssid[2],
+				      bssid[3], bssid[4], bssid[5], best, cur);
+		}
+		return;
+	}
+
+	if (core->scan_state == RTW_MACOS_SCAN_RUNNING ||
+	    core->scan_state == RTW_MACOS_SCAN_QUEUED)
+		return;
+	if (core->roam_last_us == 0) {
+		due = now - core->link_up_us >= (u64)ROAM_FIRST_S * 1000000;
+	} else {
+		rtw_macos_core_link_live(core, &live, &rate, &retry);
+		due = live != 0 && live < ROAM_WEAK_DBM &&
+		      now - core->roam_last_us >= (u64)ROAM_PERIOD_S * 1000000;
+	}
+	if (!due)
+		return;
+	core->roam_last_us = now;
+	if (rtw_macos_core_scan(core) == RTW_PHL_STATUS_SUCCESS) {
+		core->roam_scans++;
+		core->roam_scan_count = core->scan_count + 1;
 	}
 }

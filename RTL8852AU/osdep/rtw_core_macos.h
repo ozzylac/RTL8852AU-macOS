@@ -185,6 +185,17 @@ struct rtw_macos_core {
 	/* --- 802.11n/ac --- */
 	uint8_t link_open;              /* open network: no encryption */
 	uint8_t link_he;                /* 802.11ax */
+	/* Roaming: the kext finds a stronger AP of the same network; the app
+	 * (which has the password) asks for a connection to it. */
+	uint8_t want_bssid[6];          /* connect to this AP if seen */
+	uint8_t want_bssid_set;
+	uint8_t roam_bssid[6];          /* candidate published to the app */
+	int8_t roam_rssi;
+	uint32_t roam_seq;              /* new candidate: +1 */
+	uint32_t roam_scans;
+	uint64_t roam_last_us;          /* last roaming scan */
+	uint64_t link_up_us;            /* connected since */
+	uint32_t roam_scan_count;       /* scan_count of our scan */
 	uint8_t he_off;                 /* 802.11ax refused once: not for this connection */
 	uint8_t link_qos;               /* WMM: QoS data frames */
 	uint8_t link_ht;
@@ -217,6 +228,9 @@ uint32_t rtw_macos_core_copy_bss(struct rtw_macos_core *core,
 uint32_t rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
                                 uint8_t ssid_len, const uint8_t pmk[32]);
 void rtw_macos_core_disconnect(struct rtw_macos_core *core);
+// Roaming: call every few seconds from a thread. Starts a scan when useful
+// and publishes a stronger AP of the same network in roam_bssid/roam_seq.
+void rtw_macos_core_roam_check(struct rtw_macos_core *core);
 // Aborts a connection in progress (callable from any thread).
 void rtw_macos_core_abort_connect(struct rtw_macos_core *core);
 // Tears down a lost link; call regularly from a thread.
