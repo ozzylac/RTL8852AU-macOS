@@ -197,6 +197,7 @@ struct rtw_macos_core {
 	uint64_t link_up_us;            /* connected since */
 	uint32_t roam_scan_count;       /* scan_count of our scan */
 	uint8_t he_off;                 /* 802.11ax refused once: not for this connection */
+	uint8_t he_disabled;            /* 802.11ax turned off (rtlctl ax off) */
 	uint8_t link_qos;               /* WMM: QoS data frames */
 	uint8_t link_ht;
 	uint8_t link_vht;

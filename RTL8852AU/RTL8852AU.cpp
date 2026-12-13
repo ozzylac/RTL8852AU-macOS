@@ -417,6 +417,13 @@ IOReturn RTL8852AU::setProperties(OSObject *properties)
         return kIOReturnSuccess;
     }
 
+    if (OSBoolean *ax = OSDynamicCast(OSBoolean, dict->getObject("RTL 802.11ax"))) {
+        // Used from the next connection on.
+        core.he_disabled = ax->isTrue() ? 0 : 1;
+        scheduleStatus();
+        return kIOReturnSuccess;
+    }
+
     if (OSBoolean *ps = OSDynamicCast(OSBoolean, dict->getObject("RTL Scan Power Save"))) {
         // Test switch: announce absences to the AP during connected scans.
         core.scan_ps_off = ps->isTrue() ? 0 : 1;
@@ -848,6 +855,7 @@ void RTL8852AU::publishCore()
     }
     setProperty("RTL Scan Null Calls", core.scan_null_calls, 32);
     setProperty("RTL Scan Power Save", core.scan_ps_off == 0);
+    setProperty("RTL 802.11ax", core.he_disabled == 0);
     setProperty("RTL Role State", rtw_macos_core_role_state(&core), 8);
     setProperty("RTL RX Packets", core.rx_pkts, 32);
     setProperty("RTL Beacons", core.beacons, 32);

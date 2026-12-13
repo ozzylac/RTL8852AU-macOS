@@ -94,7 +94,7 @@ static void link_pick_mode(struct rtw_macos_core *core, enum chan_offset *off)
 	core->link_ht = (core->link_qos && (b->flags & RTW_MACOS_BSS_HT)) ? 1 : 0;
 	core->link_vht = (core->link_ht && is_5g(core) &&
 			  (b->flags & RTW_MACOS_BSS_VHT)) ? 1 : 0;
-	core->link_he = (core->link_ht && !core->he_off &&
+	core->link_he = (core->link_ht && !core->he_off && !core->he_disabled &&
 			 (b->flags & RTW_MACOS_BSS_HE)) ? 1 : 0;
 	core->link_bw = CHANNEL_WIDTH_20;
 	core->link_nss = 1;
@@ -1997,11 +1997,17 @@ void rtw_mlme_deinit(struct rtw_macos_core *core)
 #define ROAM_MARGIN_DB	10	/* the other AP must be this much stronger */
 #define ROAM_MIN_DBM	(-75)
 
+/* Same preference as find_bss(): 5 GHz counts 10 dB more while decent. */
+static int roam_score(int rssi, u8 channel)
+{
+	return (channel > 14 && rssi > -72) ? rssi + 10 : rssi;
+}
+
 void rtw_macos_core_roam_check(struct rtw_macos_core *core)
 {
 	struct rtw_macos_bss *b;
 	u64 now = rtw_macos_time_us();
-	int cur = 0, best = -1000;
+	int cur = 0, best = -1000, best_score = -1000, cur_score;
 	int32_t live;
 	u32 rate, retry, i;
 	u8 bssid[6];
@@ -2034,7 +2040,8 @@ void rtw_macos_core_roam_check(struct rtw_macos_core *core)
 			if (core->link_open ? rtw_macos_bss_security(b) != RTW_MACOS_SEC_OPEN
 					    : rtw_macos_bss_security(b) != RTW_MACOS_SEC_WPA2_PSK)
 				continue;
-			if (b->rssi_dbm > best) {
+			if (roam_score(b->rssi_dbm, b->channel) > best_score) {
+				best_score = roam_score(b->rssi_dbm, b->channel);
 				best = b->rssi_dbm;
 				memcpy(bssid, b->bssid, 6);
 			}
@@ -2044,7 +2051,9 @@ void rtw_macos_core_roam_check(struct rtw_macos_core *core)
 			rtw_macos_core_link_live(core, &live, &rate, &retry);
 			cur = live;
 		}
-		if (best > ROAM_MIN_DBM && cur != 0 && best >= cur + ROAM_MARGIN_DB) {
+		cur_score = roam_score(cur, core->link_bss.channel);
+		if (best > ROAM_MIN_DBM && cur != 0 &&
+		    best_score >= cur_score + ROAM_MARGIN_DB) {
 			memcpy(core->roam_bssid, bssid, 6);
 			core->roam_rssi = (int8_t)best;
 			core->roam_seq++;

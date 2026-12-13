@@ -152,7 +152,8 @@ static int send_props(io_service_t s, CFDictionaryRef d)
 }
 
 /* mode: 0 = ask for the password, 1 = password on stdin, 2 = open network */
-static int cmd_connect(io_service_t s, const char *ssid, int mode)
+static int cmd_connect(io_service_t s, const char *ssid, int mode,
+		       const char *bssid)
 {
 	char pass[128];
 	uint8_t pmk[32];
@@ -200,9 +201,29 @@ static int cmd_connect(io_service_t s, const char *ssid, int mode)
 		return 1;
 	}
 
-	const void *rk[] = { kSsid, kPmk };
-	const void *rv[] = { vSsid, vPmk };
-	CFDictionaryRef req = CFDictionaryCreate(NULL, rk, rv, mode == 2 ? 1 : 2,
+	/* optional access point: "aa:bb:cc:dd:ee:ff" */
+	unsigned int bb[6];
+	uint8_t b6[6];
+	CFDataRef vBssid = NULL;
+	if (bssid != NULL) {
+		if (sscanf(bssid, "%x:%x:%x:%x:%x:%x", &bb[0], &bb[1], &bb[2],
+			   &bb[3], &bb[4], &bb[5]) != 6) {
+			fprintf(stderr, "BSSID: aa:bb:cc:dd:ee:ff\n");
+			if (vPmk != NULL)
+				CFRelease(vPmk);
+			CFRelease(vSsid);
+			return 1;
+		}
+		for (int i = 0; i < 6; i++)
+			b6[i] = (uint8_t)bb[i];
+		vBssid = CFDataCreate(NULL, b6, 6);
+	}
+	const void *rk[3], *rv[3];
+	CFIndex nk = 0;
+	rk[nk] = kSsid; rv[nk++] = vSsid;
+	if (mode != 2) { rk[nk] = kPmk; rv[nk++] = vPmk; }
+	if (vBssid != NULL) { rk[nk] = CFSTR("BSSID"); rv[nk++] = vBssid; }
+	CFDictionaryRef req = CFDictionaryCreate(NULL, rk, rv, nk,
 						 &kCFTypeDictionaryKeyCallBacks,
 						 &kCFTypeDictionaryValueCallBacks);
 	const void *k[] = { CFSTR("RTL Connect") };
@@ -215,6 +236,8 @@ static int cmd_connect(io_service_t s, const char *ssid, int mode)
 	CFRelease(req);
 	if (vPmk != NULL)
 		CFRelease(vPmk);
+	if (vBssid != NULL)
+		CFRelease(vBssid);
 	CFRelease(vSsid);
 	if (rc != 0)
 		return rc;
@@ -323,6 +346,8 @@ static void usage(void)
 		"  sudo rtlctl connect \"Network name\" --open   (no password)\n"
 		"  sudo rtlctl disconnect\n"
 		"  sudo rtlctl country FR\n"
+		"  sudo rtlctl connect \"Network name\" --bssid aa:bb:cc:dd:ee:ff\n"
+		"  sudo rtlctl ax on|off\n"
 		"  rtlctl status\n"
 		"  rtlctl scan\n");
 }
@@ -340,14 +365,39 @@ int main(int argc, char **argv)
 	if (s == IO_OBJECT_NULL)
 		return 1;
 
-	if (strcmp(argv[1], "connect") == 0 && argc == 3)
-		rc = cmd_connect(s, argv[2], 0);
-	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
-		 strcmp(argv[3], "-") == 0)
-		rc = cmd_connect(s, argv[2], 1);
-	else if (strcmp(argv[1], "connect") == 0 && argc == 4 &&
-		 strcmp(argv[3], "--open") == 0)
-		rc = cmd_connect(s, argv[2], 2);
+	if (strcmp(argv[1], "connect") == 0 && argc >= 3) {
+		int mode = 0;
+		const char *bssid = NULL;
+		rc = 0;
+		for (int i = 3; i < argc; i++) {
+			if (strcmp(argv[i], "-") == 0)
+				mode = 1;
+			else if (strcmp(argv[i], "--open") == 0)
+				mode = 2;
+			else if (strcmp(argv[i], "--bssid") == 0 && i + 1 < argc)
+				bssid = argv[++i];
+			else
+				rc = -1;
+		}
+		if (rc == -1) {
+			usage();
+			rc = 1;
+		} else {
+			rc = cmd_connect(s, argv[2], mode, bssid);
+		}
+	} else if (strcmp(argv[1], "ax") == 0 && argc == 3 &&
+		   (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+		const void *k[] = { CFSTR("RTL 802.11ax") };
+		const void *v[] = { strcmp(argv[2], "on") == 0 ? kCFBooleanTrue
+							       : kCFBooleanFalse };
+		CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 1,
+						       &kCFTypeDictionaryKeyCallBacks,
+						       &kCFTypeDictionaryValueCallBacks);
+		rc = send_props(s, d);
+		CFRelease(d);
+		if (rc == 0)
+			printf("802.11ax %s (from the next connection on).\n", argv[2]);
+	}
 	else if (strcmp(argv[1], "country") == 0 && argc == 3)
 		rc = cmd_country(s, argv[2]);
 	else if (strcmp(argv[1], "disconnect") == 0)
