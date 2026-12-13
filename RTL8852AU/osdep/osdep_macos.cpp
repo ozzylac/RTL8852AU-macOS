@@ -319,6 +319,32 @@ static void txRecycleWork(void *)
         rtw_phl_tx_req_notify(phl);
 }
 
+static void txQueueRecycle(uint8_t *tx_buf_ptr)
+{
+    if (tx_buf_ptr == nullptr || g_txLock == nullptr)
+        return;
+    IOLockLock(g_txLock);
+    uint32_t next = (g_txHead + 1) % TX_RECYCLE_RING;
+    bool full = next == g_txTail;
+    if (!full) {
+        g_txRing[g_txHead] = tx_buf_ptr;
+        g_txHead = next;
+    }
+    IOLockUnlock(g_txLock);
+    if (full)
+        rtw_macos_log("TX recycle queue full");
+    void *w = g_txWork;
+    if (w != nullptr)
+        rtw_macos_work_schedule(w);
+}
+
+static void txDone(void *ctx, void *txbuf, bool ok)
+{
+    if (!ok)
+        rtw_macos_tx_errors++;
+    txQueueRecycle(static_cast<uint8_t *>(txbuf));
+}
+
 static void rxDone(void *ctx, void *rxobj, uint32_t len, bool ok)
 {
     void *phl = g_phl;
@@ -337,6 +363,7 @@ int rtw_macos_usb_attach(void *h)
     if (g_txLock == nullptr || g_txWork == nullptr)
         return -1;
     g_io->setRxDone(rxDone, nullptr);
+    g_io->setTxDone(txDone, nullptr);
     return 0;
 }
 
@@ -349,8 +376,10 @@ void rtw_macos_usb_set_phl(void *phl)
 // and already-sent TX buffers are returned while the PHL still exists.
 void rtw_macos_usb_quiesce(void)
 {
-    if (g_io != nullptr)
+    if (g_io != nullptr) {
         g_io->cancelIn();
+        g_io->cancelOut();    // in-flight TX buffers come back first
+    }
     if (g_txWork != nullptr) {
         void *w = g_txWork;
         g_txWork = nullptr;
@@ -364,8 +393,10 @@ void rtw_macos_usb_quiesce(void)
 void rtw_macos_usb_detach(void)
 {
     rtw_macos_usb_quiesce();
-    if (g_io != nullptr)
+    if (g_io != nullptr) {
         g_io->setRxDone(nullptr, nullptr);
+        g_io->setTxDone(nullptr, nullptr);
+    }
     if (g_txLock != nullptr) {
         IOLockFree(g_txLock);
         g_txLock = nullptr;
@@ -380,7 +411,10 @@ int rtw_macos_usb_tx(void *h, uint8_t *tx_buf_ptr, uint8_t bulk_id, uint32_t len
     if (io == nullptr)
         return 1;
 
-    IOReturn ret = io->bulkWrite(bulk_id, pkt_data_buf, len);
+    // Without a PHL buffer to give back, stay synchronous.
+    IOReturn ret = tx_buf_ptr != nullptr
+        ? io->bulkWriteAsync(bulk_id, pkt_data_buf, len, tx_buf_ptr)
+        : io->bulkWrite(bulk_id, pkt_data_buf, len);
     if (ret != kIOReturnSuccess) {
         rtw_macos_tx_errors++;
         rtw_macos_log("bulk OUT %u (ep 0x%02x), %u bytes: error 0x%x",
@@ -388,23 +422,7 @@ int rtw_macos_usb_tx(void *h, uint8_t *tx_buf_ptr, uint8_t bulk_id, uint32_t len
         return 1;   // RTW_PHL_STATUS_FAILURE: the PHL takes the buffer back
     }
     rtw_macos_tx_count++;
-
-    if (tx_buf_ptr != nullptr && g_txLock != nullptr) {
-        IOLockLock(g_txLock);
-        uint32_t next = (g_txHead + 1) % TX_RECYCLE_RING;
-        bool full = next == g_txTail;
-        if (!full) {
-            g_txRing[g_txHead] = tx_buf_ptr;
-            g_txHead = next;
-        }
-        IOLockUnlock(g_txLock);
-        if (full)
-            rtw_macos_log("TX recycle queue full");
-        void *w = g_txWork;
-        if (w != nullptr)
-            rtw_macos_work_schedule(w);
-    }
-    return 0;       // RTW_PHL_STATUS_SUCCESS
+    return 0;       // RTW_PHL_STATUS_SUCCESS; recycled when the transfer ends
 }
 
 void rtw_macos_usb_cancel_out(void *h)

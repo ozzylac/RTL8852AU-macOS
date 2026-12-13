@@ -56,6 +56,12 @@ void RtlUsbIo::free()
         }
     }
     numOut = 0;
+    for (uint32_t i = 0; i < RTL_OUT_SLOTS; i++) {
+        if (outSlots[i].buf != nullptr) {
+            outSlots[i].buf->release();
+            outSlots[i].buf = nullptr;
+        }
+    }
     if (bulkBuffer != nullptr) {
         bulkBuffer->release();
         bulkBuffer = nullptr;
@@ -79,6 +85,8 @@ void RtlUsbIo::detach()
 {
     if (lock == nullptr)
         return;
+
+    cancelOut();
 
     // Wait for any request in progress to finish.
     if (bulkLock != nullptr)
@@ -222,6 +230,16 @@ uint8_t RtlUsbIo::openBulkOut()
 
     if (numOut != 0 && bulkBuffer == nullptr)
         bulkBuffer = iface->createIOBuffer(kIODirectionOut, RTL_BULKOUT_BUF_SIZE);
+    for (uint32_t i = 0; numOut != 0 && i < RTL_OUT_SLOTS; i++) {
+        OutSlot &s = outSlots[i];
+        if (s.buf == nullptr)
+            s.buf = iface->createIOBuffer(kIODirectionOut, RTL_BULKOUT_BUF_SIZE);
+        s.owner = this;
+        s.completion.owner = this;
+        s.completion.action = outComplete;
+        s.completion.parameter = &s;
+        s.busy = false;
+    }
 
     iface->release();
     uint8_t n = bulkBuffer != nullptr ? numOut : 0;
@@ -438,11 +456,128 @@ void RtlUsbIo::cancelIn()
     IOLockUnlock(inLock);
 }
 
-void RtlUsbIo::cancelOut()
+void RtlUsbIo::setTxDone(RtlTxDone fn, void *ctx)
 {
-    // Writes are synchronous: waiting for the current one is enough.
     if (bulkLock == nullptr)
         return;
     IOLockLock(bulkLock);
+    txDone = fn;
+    txCtx = ctx;
+    IOLockUnlock(bulkLock);
+}
+
+IOReturn RtlUsbIo::bulkWriteAsync(uint8_t bulkId, const void *data, uint32_t len,
+                                  void *txbuf)
+{
+    if (len == 0 || len > RTL_BULKOUT_BUF_SIZE)
+        return kIOReturnBadArgument;
+
+    IOLockLock(bulkLock);
+    OutSlot *slot = nullptr;
+    for (;;) {
+        if (interface == nullptr || bulkId >= numOut) {
+            IOLockUnlock(bulkLock);
+            return interface == nullptr ? kIOReturnNoDevice : kIOReturnBadArgument;
+        }
+        for (uint32_t i = 0; i < RTL_OUT_SLOTS && slot == nullptr; i++)
+            if (!outSlots[i].busy && outSlots[i].buf != nullptr)
+                slot = &outSlots[i];
+        if (slot != nullptr)
+            break;
+        uint64_t deadline;
+        clock_interval_to_deadline(RTL_BULKOUT_TIMEOUT_MS, kMillisecondScale, &deadline);
+        if (IOLockSleepDeadline(bulkLock, &outFlight, deadline, THREAD_UNINT) ==
+            THREAD_TIMED_OUT) {
+            IOLockUnlock(bulkLock);
+            return kIOReturnTimeout;
+        }
+    }
+
+    IOUSBHostPipe *pipe = outPipes[bulkId];
+    // A transfer failed on this pipe: clear the stall once it is idle.
+    if (outStall[bulkId] && outFlight == 0) {
+        outStall[bulkId] = false;
+        pipe->clearStall(true);
+    }
+
+    memcpy(slot->buf->getBytesNoCopy(), data, len);
+    slot->buf->setLength(len);
+    slot->txbuf = txbuf;
+    slot->bulkId = bulkId;
+    slot->zlp = outMaxPacket[bulkId] != 0 && (len % outMaxPacket[bulkId]) == 0;
+    slot->busy = true;
+    outFlight++;
+    IOReturn ret = pipe->io(slot->buf, len, &slot->completion, RTL_BULKOUT_TIMEOUT_MS);
+    if (ret != kIOReturnSuccess) {
+        slot->busy = false;
+        outFlight--;
+        outStall[bulkId] = true;
+    }
+    IOLockUnlock(bulkLock);
+    return ret;
+}
+
+void RtlUsbIo::outComplete(void *owner, void *parameter, IOReturn status,
+                           uint32_t bytesTransferred)
+{
+    RtlUsbIo *self = static_cast<RtlUsbIo *>(owner);
+    OutSlot *slot = static_cast<OutSlot *>(parameter);
+    bool ok = status == kIOReturnSuccess;
+
+    if (ok && slot->zlp) {
+        // The transfer ended on a packet boundary: send a zero-length packet.
+        IOLockLock(self->bulkLock);
+        slot->zlp = false;
+        IOReturn ret = kIOReturnNoDevice;
+        if (self->interface != nullptr) {
+            slot->buf->setLength(0);
+            ret = self->outPipes[slot->bulkId]->io(slot->buf, static_cast<uint32_t>(0),
+                                                    &slot->completion,
+                                                    RTL_BULKOUT_TIMEOUT_MS);
+        }
+        IOLockUnlock(self->bulkLock);
+        if (ret == kIOReturnSuccess)
+            return;
+        ok = false;
+    }
+    self->outFinish(slot, ok);
+}
+
+void RtlUsbIo::outFinish(OutSlot *slot, bool ok)
+{
+    IOLockLock(bulkLock);
+    void *txbuf = slot->txbuf;
+    RtlTxDone fn = txDone;
+    void *ctx = txCtx;
+    if (!ok) {
+        txErrorCount++;
+        outStall[slot->bulkId] = true;
+    }
+    slot->txbuf = nullptr;
+    slot->busy = false;
+    outFlight--;
+    IOLockWakeup(bulkLock, &outFlight, false);
+    IOLockUnlock(bulkLock);
+
+    if (fn != nullptr && txbuf != nullptr)
+        fn(ctx, txbuf, ok);
+}
+
+void RtlUsbIo::cancelOut()
+{
+    // Aborts the transfers in flight and waits for their completions.
+    if (bulkLock == nullptr)
+        return;
+    IOLockLock(bulkLock);
+    for (uint8_t i = 0; i < numOut; i++)
+        if (outPipes[i] != nullptr && outFlight != 0)
+            outPipes[i]->abort(IOUSBHostPipe::kAbortAsynchronous, kIOReturnAborted);
+    while (outFlight != 0) {
+        uint64_t deadline;
+        clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+        if (IOLockSleepDeadline(bulkLock, &outFlight, deadline, THREAD_UNINT) ==
+            THREAD_TIMED_OUT)
+            break;
+    }
     IOLockUnlock(bulkLock);
 }

@@ -37,10 +37,13 @@
 // Lectures bulk IN asynchrones (rtw_usb_read_port, NR_RECV_URB = 8).
 #define RTL_MAX_BULKIN              2
 #define RTL_IN_SLOTS                16
+#define RTL_OUT_SLOTS               8     // bulk OUT transfers in flight
 #define RTL_BULKIN_BUF_SIZE         (32 * 1024)
 
 // Called when a read completes (USB workloop context).
 typedef void (*RtlRxDone)(void *ctx, void *rxobj, uint32_t len, bool ok);
+// A bulk OUT transfer finished: the PHL buffer can be recycled.
+typedef void (*RtlTxDone)(void *ctx, void *txbuf, bool ok);
 
 class RtlUsbIo {
 public:
@@ -70,6 +73,12 @@ public:
     // Opens the bulk IN endpoints and prepares buffers. Returns their count.
     uint8_t openBulkIn();
     void setRxDone(RtlRxDone fn, void *ctx);
+    void setTxDone(RtlTxDone fn, void *ctx);
+    // Asynchronous bulk OUT: data is copied, txDone(txbuf) is called when
+    // the transfer (and its zero-length packet) is done. Waits for a free
+    // slot when RTL_OUT_SLOTS transfers are in flight.
+    IOReturn bulkWriteAsync(uint8_t bulkId, const void *data, uint32_t len,
+                            void *txbuf);
     // Starts a read: data will be copied into inbuf.
     IOReturn readAsync(uint8_t pipeIdx, void *rxobj, uint8_t *inbuf, uint32_t len);
     // Aborts reads in progress and waits for them to end.
@@ -82,6 +91,19 @@ public:
     uint32_t rxErrors() const { return rxErrorCount; }
 
 private:
+    struct OutSlot {
+        RtlUsbIo *owner;
+        IOBufferMemoryDescriptor *buf;
+        IOUSBHostCompletion completion;
+        void *txbuf;
+        uint8_t bulkId;
+        bool zlp;       // a zero-length packet still has to follow
+        bool busy;
+    };
+    static void outComplete(void *owner, void *parameter, IOReturn status,
+                            uint32_t bytesTransferred);
+    void outFinish(OutSlot *slot, bool ok);
+
     struct InSlot {
         RtlUsbIo *owner;
         IOBufferMemoryDescriptor *buf;
@@ -106,6 +128,12 @@ private:
     uint8_t outAddr[RTL_MAX_BULKOUT] {};
     uint16_t outMaxPacket[RTL_MAX_BULKOUT] {};
     uint8_t numOut {0};
+    OutSlot outSlots[RTL_OUT_SLOTS] {};
+    uint32_t outFlight {0};
+    bool outStall[RTL_MAX_BULKOUT] {};
+    RtlTxDone txDone {nullptr};
+    void *txCtx {nullptr};
+    volatile uint32_t txErrorCount {0};
 
     IOLock *inLock {nullptr};
     IOUSBHostPipe *inPipes[RTL_MAX_BULKIN] {};
