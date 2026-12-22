@@ -33,9 +33,13 @@ License: GPL-2.0, like the original Realtek driver.
 - Network scan, with signal strength and security type.
 - 802.11n/ac/ax (Wi-Fi 6): 40/80 MHz, 2 spatial streams, A-MPDU aggregation
   both ways; falls back to 802.11ac if the access point refuses 802.11ax.
-  Measured on a Freebox (802.11ax, 80 MHz): ~150 Mb/s download, 50-80 Mb/s
-  upload (the wired line gives ~210 Mb/s). 2.4 GHz also tested (~150 Mb/s).
-- USB aggregation: several frames per USB transfer, both ways.
+  Measured on a Freebox (802.11ax, 80 MHz, USB 3): ~250 Mb/s download,
+  ~140 Mb/s upload (the wired line gave ~350 / ~120 Mb/s the same day).
+  2.4 GHz also tested (~150 Mb/s).
+- USB 3: the chip always starts in USB 2 mode; the kext switches it to USB 3
+  at startup (it disconnects and comes back ~2 s later, once per boot).
+- USB aggregation (several frames per USB transfer, both ways) and
+  asynchronous USB sending.
 - WPA2-Personal (AES-CCMP), 4-way handshake, group key rekeying.
 - Open networks (no password), untested so far.
 - Scan while connected (the access point is told to hold our frames while
@@ -66,9 +70,10 @@ License: GPL-2.0, like the original Realtek driver.
 - A scan while connected takes ~12 s; latency rises during it.
 - Roaming is a full reconnection (~2-3 s), no fast transition (802.11r).
 - One adapter at a time.
-- **Plug the adapter into a USB 3 port:** on a slower port every register
-  access takes longer (a scan took 31 s instead of 6.5 s, and throughput
-  was lower).
+- **Plug the adapter into a USB 3 port:** on a USB 2 port the adapter stays
+  in USB 2 mode, every register access takes longer (a scan took 31 s
+  instead of 6.5 s) and throughput is lower. `ioreg -p IOUSB -l | grep
+  "Device Speed"` shows 3 when it runs in USB 3.
 
 ---
 

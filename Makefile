@@ -8,7 +8,7 @@
 #   make clean
 
 KEXT     := RTL8852AU
-VERSION  := 0.0.3
+VERSION  := 0.0.4
 SRC_DIR  := RTL8852AU
 BUILD    := build
 SDK_DIR  := MacKernelSDK
