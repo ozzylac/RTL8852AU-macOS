@@ -229,6 +229,10 @@ uint32_t rtw_macos_core_copy_bss(struct rtw_macos_core *core,
 uint32_t rtw_macos_core_connect(struct rtw_macos_core *core, const char *ssid,
                                 uint8_t ssid_len, const uint8_t pmk[32]);
 void rtw_macos_core_disconnect(struct rtw_macos_core *core);
+// The chip always starts in USB 2 mode. If it can switch, asks it to come
+// back in USB 3 mode: it then disconnects and enumerates again (~2 s).
+// Returns 1 when the switch was requested.
+int rtw_macos_core_usb3_switch(struct rtw_macos_core *core);
 // Roaming: call every few seconds from a thread. Starts a scan when useful
 // and publishes a stronger AP of the same network in roam_bssid/roam_seq.
 void rtw_macos_core_roam_check(struct rtw_macos_core *core);

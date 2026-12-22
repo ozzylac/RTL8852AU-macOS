@@ -720,3 +720,21 @@ uint8_t rtw_macos_core_role_state(struct rtw_macos_core *core)
 
 	return role != NULL ? (uint8_t)role->mstate : 255;
 }
+
+int rtw_macos_core_usb3_switch(struct rtw_macos_core *core)
+{
+	struct phl_info_t *pi = core->phl;
+	u32 mode, ability;
+
+	if (pi == NULL || core->step != RTW_MACOS_CORE_READY)
+		return 0;
+	mode = rtwl_hal_get_cur_usb_mode(pi->hal);
+	ability = rtwl_hal_get_usb_support_ability(pi->hal);
+	rtw_macos_log("USB mode %u, switch ability %u", mode, ability);
+	if (mode != USB_2_0 || ability != 0x2 /* SWITCHMODE */)
+		return 0;
+	if (rtw_hal_force_usb_switch(pi->hal, USB_3_0) != RTW_HAL_STATUS_SUCCESS)
+		return 0;
+	rtw_macos_log("USB 3 switch requested: the adapter reconnects");
+	return 1;
+}

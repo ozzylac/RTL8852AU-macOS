@@ -315,6 +315,18 @@ void RTL8852AU::powerOn()
     publishLog();
     if (status != 0 || stopping)
         return;
+
+    // Once per boot (a USB 2 only port would bring it back in USB 2).
+    static bool usb3Tried = false;
+    if (usbSpeed >= 3)
+        usb3Tried = false;      // in USB 3: a later replug may switch again
+    else if (usbSpeed == 2 && !usb3Tried) {
+        usb3Tried = true;
+        if (rtw_macos_core_usb3_switch(&core)) {
+            publishLog();
+            return;             // the device goes away and comes back
+        }
+    }
     coreReady = true;
     scheduleStatus();
     if (!attachEthernet())
