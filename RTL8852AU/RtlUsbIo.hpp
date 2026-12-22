@@ -128,6 +128,9 @@ private:
     uint8_t outAddr[RTL_MAX_BULKOUT] {};
     uint16_t outMaxPacket[RTL_MAX_BULKOUT] {};
     uint8_t numOut {0};
+    // Slot state only. Never held while calling pipe->io() or abort():
+    // completions run on the USB workloop and take it.
+    IOLock *outLock {nullptr};
     OutSlot outSlots[RTL_OUT_SLOTS] {};
     uint32_t outFlight {0};
     bool outStall[RTL_MAX_BULKOUT] {};

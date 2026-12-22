@@ -15,9 +15,10 @@ bool RtlUsbIo::init(IOUSBHostInterface *iface)
     lock = IOLockAlloc();
     bulkLock = IOLockAlloc();
     inLock = IOLockAlloc();
+    outLock = IOLockAlloc();
     buffer = static_cast<uint8_t *>(IOMalloc(MAX_VENDOR_REQ_CMD_SIZE));
     if (lock == nullptr || bulkLock == nullptr || inLock == nullptr ||
-        buffer == nullptr) {
+        outLock == nullptr || buffer == nullptr) {
         free();
         return false;
     }
@@ -69,6 +70,10 @@ void RtlUsbIo::free()
     if (bulkLock != nullptr) {
         IOLockFree(bulkLock);
         bulkLock = nullptr;
+    }
+    if (outLock != nullptr) {
+        IOLockFree(outLock);
+        outLock = nullptr;
     }
 
     if (buffer != nullptr) {
@@ -458,25 +463,25 @@ void RtlUsbIo::cancelIn()
 
 void RtlUsbIo::setTxDone(RtlTxDone fn, void *ctx)
 {
-    if (bulkLock == nullptr)
+    if (outLock == nullptr)
         return;
-    IOLockLock(bulkLock);
+    IOLockLock(outLock);
     txDone = fn;
     txCtx = ctx;
-    IOLockUnlock(bulkLock);
+    IOLockUnlock(outLock);
 }
 
 IOReturn RtlUsbIo::bulkWriteAsync(uint8_t bulkId, const void *data, uint32_t len,
                                   void *txbuf)
 {
-    if (len == 0 || len > RTL_BULKOUT_BUF_SIZE)
+    if (len == 0 || len > RTL_BULKOUT_BUF_SIZE || outLock == nullptr)
         return kIOReturnBadArgument;
 
-    IOLockLock(bulkLock);
+    IOLockLock(outLock);
     OutSlot *slot = nullptr;
     for (;;) {
         if (interface == nullptr || bulkId >= numOut) {
-            IOLockUnlock(bulkLock);
+            IOLockUnlock(outLock);
             return interface == nullptr ? kIOReturnNoDevice : kIOReturnBadArgument;
         }
         for (uint32_t i = 0; i < RTL_OUT_SLOTS && slot == nullptr; i++)
@@ -486,34 +491,39 @@ IOReturn RtlUsbIo::bulkWriteAsync(uint8_t bulkId, const void *data, uint32_t len
             break;
         uint64_t deadline;
         clock_interval_to_deadline(RTL_BULKOUT_TIMEOUT_MS, kMillisecondScale, &deadline);
-        if (IOLockSleepDeadline(bulkLock, &outFlight, deadline, THREAD_UNINT) ==
+        if (IOLockSleepDeadline(outLock, &outFlight, deadline, THREAD_UNINT) ==
             THREAD_TIMED_OUT) {
-            IOLockUnlock(bulkLock);
+            IOLockUnlock(outLock);
             return kIOReturnTimeout;
         }
     }
-
-    IOUSBHostPipe *pipe = outPipes[bulkId];
-    // A transfer failed on this pipe: clear the stall once it is idle.
-    if (outStall[bulkId] && outFlight == 0) {
+    bool clear = outStall[bulkId] && outFlight == 0;
+    if (clear)
         outStall[bulkId] = false;
-        pipe->clearStall(true);
-    }
-
-    memcpy(slot->buf->getBytesNoCopy(), data, len);
-    slot->buf->setLength(len);
+    slot->busy = true;
     slot->txbuf = txbuf;
     slot->bulkId = bulkId;
     slot->zlp = outMaxPacket[bulkId] != 0 && (len % outMaxPacket[bulkId]) == 0;
-    slot->busy = true;
     outFlight++;
+    IOLockUnlock(outLock);
+
+    IOUSBHostPipe *pipe = outPipes[bulkId];   // retained until free()
+    // A transfer failed on this pipe: clear the stall while it is idle.
+    if (clear)
+        pipe->clearStall(true);
+
+    memcpy(slot->buf->getBytesNoCopy(), data, len);
+    slot->buf->setLength(len);
     IOReturn ret = pipe->io(slot->buf, len, &slot->completion, RTL_BULKOUT_TIMEOUT_MS);
     if (ret != kIOReturnSuccess) {
+        IOLockLock(outLock);
+        slot->txbuf = nullptr;
         slot->busy = false;
         outFlight--;
         outStall[bulkId] = true;
+        IOLockWakeup(outLock, &outFlight, false);
+        IOLockUnlock(outLock);
     }
-    IOLockUnlock(bulkLock);
     return ret;
 }
 
@@ -526,7 +536,6 @@ void RtlUsbIo::outComplete(void *owner, void *parameter, IOReturn status,
 
     if (ok && slot->zlp) {
         // The transfer ended on a packet boundary: send a zero-length packet.
-        IOLockLock(self->bulkLock);
         slot->zlp = false;
         IOReturn ret = kIOReturnNoDevice;
         if (self->interface != nullptr) {
@@ -535,7 +544,6 @@ void RtlUsbIo::outComplete(void *owner, void *parameter, IOReturn status,
                                                     &slot->completion,
                                                     RTL_BULKOUT_TIMEOUT_MS);
         }
-        IOLockUnlock(self->bulkLock);
         if (ret == kIOReturnSuccess)
             return;
         ok = false;
@@ -545,7 +553,7 @@ void RtlUsbIo::outComplete(void *owner, void *parameter, IOReturn status,
 
 void RtlUsbIo::outFinish(OutSlot *slot, bool ok)
 {
-    IOLockLock(bulkLock);
+    IOLockLock(outLock);
     void *txbuf = slot->txbuf;
     RtlTxDone fn = txDone;
     void *ctx = txCtx;
@@ -555,29 +563,36 @@ void RtlUsbIo::outFinish(OutSlot *slot, bool ok)
     }
     slot->txbuf = nullptr;
     slot->busy = false;
-    outFlight--;
-    IOLockWakeup(bulkLock, &outFlight, false);
-    IOLockUnlock(bulkLock);
+    IOLockUnlock(outLock);
 
     if (fn != nullptr && txbuf != nullptr)
         fn(ctx, txbuf, ok);
+
+    IOLockLock(outLock);
+    outFlight--;
+    IOLockWakeup(outLock, &outFlight, false);
+    IOLockUnlock(outLock);
 }
 
 void RtlUsbIo::cancelOut()
 {
     // Aborts the transfers in flight and waits for their completions.
-    if (bulkLock == nullptr)
+    if (outLock == nullptr)
         return;
-    IOLockLock(bulkLock);
-    for (uint8_t i = 0; i < numOut; i++)
-        if (outPipes[i] != nullptr && outFlight != 0)
-            outPipes[i]->abort(IOUSBHostPipe::kAbortAsynchronous, kIOReturnAborted);
+    IOLockLock(outLock);
+    bool any = outFlight != 0;
+    IOLockUnlock(outLock);
+    if (any)
+        for (uint8_t i = 0; i < numOut; i++)
+            if (outPipes[i] != nullptr)
+                outPipes[i]->abort(IOUSBHostPipe::kAbortAsynchronous, kIOReturnAborted);
+    IOLockLock(outLock);
     while (outFlight != 0) {
         uint64_t deadline;
         clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
-        if (IOLockSleepDeadline(bulkLock, &outFlight, deadline, THREAD_UNINT) ==
+        if (IOLockSleepDeadline(outLock, &outFlight, deadline, THREAD_UNINT) ==
             THREAD_TIMED_OUT)
             break;
     }
-    IOLockUnlock(bulkLock);
+    IOLockUnlock(outLock);
 }
